@@ -3,17 +3,25 @@
 
 import logging
 import re
-from datetime import date, timedelta
+from datetime import date
 
 from odoo import api, fields, models
 from odoo.exceptions import UserError, ValidationError
+
+from odoo.addons.prison_jail_master import geo
 
 from ..transfer_documents import reasons_need_documents, validate_files
 
 _logger = logging.getLogger(__name__)
 
-# Tenure threshold (days) used when prompting destination occupants to vacate: 3 years.
+# Tenure threshold (days): every posting is 3 years.
 _TENURE_DAYS_STANDARD = 1095  # 36 months
+
+# Jail types that act as a "central prison" for suggestions: the Special Prison
+# for Women is the women's counterpart of a central prison.
+_CENTRAL_TIER_TYPES = ('central_jail', 'spw')
+# How many other central prisons to offer when the officer's own has no open post.
+_NEARBY_CENTRAL_LIMIT = 3
 
 
 class TransferApprovalRequest(models.Model):
@@ -504,6 +512,17 @@ class TransferApprovalRequest(models.Model):
     remarks = fields.Text(string='Remarks')
     active = fields.Boolean(default=True)
 
+    # Set when an admin's direct transfer frees the post this request asks for:
+    # the admin is shown the request for immediate approval. Never auto-approves.
+    backfill_ready = fields.Boolean(
+        string='Post Just Freed',
+        default=False,
+        copy=False,
+        index=True,
+        help='A direct transfer has just freed a post this request is waiting for.',
+    )
+    backfill_note = fields.Char(string='Freed-Post Note', copy=False)
+
     # ── Onchange: cascading reset ─────────────────────────────────────────────
 
     @api.onchange('requested_central_prison')
@@ -655,18 +674,10 @@ class TransferApprovalRequest(models.Model):
 
         return self.env['transfer.approval.request']
 
-    # ── ORM hooks: centralised trigger for entering 'pending' ─────────────────
+    # ── ORM hooks ─────────────────────────────────────────────────────────────
     #
-    # Some callers (employee portal, admin save-approval-request) create a
-    # record with state='pending' directly rather than going through
-    # action_submit()'s draft->pending transition. Rather than requiring
-    # every such call site to remember to also call
-    # prompt_tenure_candidates_if_no_vacancy() — which is exactly how this
-    # got spread across three places — hook it into create()/write() so
-    # ANY path that results in a record being in 'pending' state triggers it
-    # automatically, including future ones nobody wires up explicitly.
-    # _prompt_tenure_candidates()'s own idempotency guard makes it safe for
-    # both hooks to potentially fire for the same record.
+    # Senior officers are no longer notified when a request meets a full prison.
+    # The admin sees them on the Tenure tab and transfers them directly.
 
     def _check_reason_not_legacy(self, vals, records=None):
         """Refuse to give a request a retired reason. Existing requests keep theirs."""
@@ -685,7 +696,6 @@ class TransferApprovalRequest(models.Model):
             self._check_reason_not_legacy(vals)
         records = super().create(vals_list)
         records._sync_main_reason()
-        records.filtered(lambda r: r.state == 'pending').prompt_tenure_candidates_if_no_vacancy()
         return records
 
     def write(self, vals):
@@ -697,13 +707,9 @@ class TransferApprovalRequest(models.Model):
                     'Cancel that order first.' % ', '.join(str(i) for i in frozen.ids)
                 )
         self._check_reason_not_legacy(vals, self)
-        newly_pending = self.env['transfer.approval.request']
-        if vals.get('state') == 'pending':
-            newly_pending = self.filtered(lambda r: r.state != 'pending')
         res = super().write(vals)
         if 'reason_ids' in vals and not self.env.context.get('skip_reason_sync'):
             self._sync_main_reason()
-        newly_pending.prompt_tenure_candidates_if_no_vacancy()
         return res
 
     # ── Actions: Submit / Cancel / Return ────────────────────────────────────
@@ -713,7 +719,7 @@ class TransferApprovalRequest(models.Model):
         self.ensure_one()
         if self.state != 'draft':
             raise UserError('Only draft requests can be submitted.')
-        self.write({'state': 'pending'})  # triggers the tenure prompt via write() above
+        self.write({'state': 'pending'})
 
         # Auto-detect swap partner
         partner = self._find_swap_partner()
@@ -725,159 +731,12 @@ class TransferApprovalRequest(models.Model):
                 self.id, partner.id,
             )
 
-    # ── Tenure-vacancy prompting ──────────────────────────────────────────────
+    # ── Role resolution ───────────────────────────────────────────────────────
 
     def _resolve_role(self):
         """Requester's prison.role — via x_role_id, else designation name."""
         self.ensure_one()
-        role = self.employee_id.x_role_id
-        if role:
-            return role
-        designation = (self.employee_id.x_designation or '').strip()
-        if not designation:
-            return self.env['prison.role']
-        base = re.sub(r'\s*\((?:women|men)\)\s*$', '', designation, flags=re.I).strip()
-        return self.env['prison.role'].sudo().search([('name', '=ilike', base)], limit=1)
-
-    def prompt_tenure_candidates_if_no_vacancy(self):
-        """
-        When this request targets a prison with NO vacancy for the requester's
-        position, find officers at that prison holding the same position who
-        have completed their tenure (3 years)
-        and have no open transfer request of their own, and notify each of them
-        to apply for their tenure transfer — so a post can be vacated.
-
-        The same officers automatically appear in the admin's Tenure Transfer
-        eligibility list (they exceed the threshold and have not applied);
-        the notification is additionally flagged there via 'vacancy_prompted'.
-
-        Triggered automatically by the create()/write() hooks above whenever
-        a record's state becomes 'pending' — no controller needs to call
-        this directly. _prompt_tenure_candidates() is additionally
-        idempotent per-request (see its early-exit) as defense in depth.
-
-        Never raises — failures are logged and ignored so request submission
-        is never blocked by this convenience flow.
-        """
-        for rec in self:
-            try:
-                rec._prompt_tenure_candidates()
-            except Exception:
-                _logger.exception(
-                    'tenure-vacancy prompt failed for transfer request %d', rec.id)
-
-    def _prompt_tenure_candidates(self):
-        self.ensure_one()
-
-        # Idempotency guard: skip the full occupant scan if this specific
-        # request already triggered prompts (covers the multiple call sites
-        # noted above, and safe re-runs in general).
-        already_ran = self.env['tnpd.notification'].sudo().search_count([
-            ('transfer_request_id', '=', self.id),
-            ('action_type', '=', 'tenure_transfer_prompt'),
-        ])
-        if already_ran:
-            return
-
-        dest = self._get_destination_prison()
-        if not dest:
-            return
-
-        role = self._resolve_role()
-        if not role:
-            return
-
-        # Exclude general_mirror rows: a prison can carry both a real
-        # ('general'/'women') row and a mirrored display-only row for the
-        # same (prison_id, role_id) pair (see PR #75). Without this filter,
-        # limit=1 can non-deterministically return the mirror row, whose
-        # vacancy_count doesn't reflect the real filled/sanctioned figures —
-        # firing a false "please vacate" prompt even when the real row has
-        # an open vacancy.
-        desig_vac = self.env['prison.designation.vacancy'].sudo().search([
-            ('prison_id', '=', dest.id),
-            ('role_id', '=', role.id),
-            ('hierarchy_type', '!=', 'general_mirror'),
-        ], limit=1)
-        # Only act when we positively know there is no vacancy
-        if not desig_vac or desig_vac.vacancy_count > 0:
-            return
-
-        cutoff = date.today() - timedelta(days=_TENURE_DAYS_STANDARD)
-
-        occupants = self.env['hr.employee'].sudo().search([
-            ('active', '=', True),
-            ('x_employee_code', '!=', False),
-            ('x_employee_code', '!=', ''),
-            ('id', '!=', self.employee_id.id),
-            ('x_date_present_station', '!=', False),
-            ('x_date_present_station', '<=', str(cutoff)),
-            '|', '|',
-            ('x_central_jail_id', '=', dest.id),
-            ('x_district_jail_id', '=', dest.id),
-            ('x_sub_jail_id', '=', dest.id),
-        ])
-
-        # Same position: compare designation with the (Women)/(Men) suffix removed
-        def _base(desig):
-            return re.sub(r'\s*\((?:women|men)\)\s*$', '', (desig or '').strip(), flags=re.I).lower()
-
-        role_base = role.name.strip().lower()
-        occupants = occupants.filtered(lambda e: _base(e.x_designation) == role_base)
-        if not occupants:
-            return
-
-        # Skip occupants who already have an open transfer request of any type
-        open_reqs = self.env['transfer.approval.request'].sudo().search([
-            ('employee_id', 'in', occupants.ids),
-            ('state', 'in', ['draft', 'pending']),
-            ('active', '=', True),
-        ])
-        occupants = occupants - open_reqs.mapped('employee_id')
-        if not occupants:
-            return
-
-        Notification = self.env['tnpd.notification'].sudo()
-        years_label = '3 years'
-        for emp in occupants:
-            # One live prompt per officer — do not spam on every new request
-            existing = Notification.search([
-                ('employee_id', '=', emp.id),
-                ('action_type', '=', 'tenure_transfer_prompt'),
-                ('is_read', '=', False),
-            ], limit=1)
-            if existing:
-                continue
-            Notification.create({
-                'employee_id':         emp.id,
-                'transfer_request_id': self.id,
-                'notification_type':   'general',
-                'action_type':         'tenure_transfer_prompt',
-                'message': (
-                    f'You have served more than {years_label} at {dest.name}. '
-                    f'An incoming transfer request for your position is waiting '
-                    f'for a vacancy. Please apply for your tenure transfer at '
-                    f'the earliest.'
-                ),
-            })
-            _logger.info(
-                'Tenure prompt sent to employee %d (%s) at %s for request %d',
-                emp.id, emp.x_employee_code, dest.name, self.id,
-            )
-
-    def _clear_tenure_prompts(self):
-        """
-        Mark this request's tenure-vacancy prompts as read.
-
-        Called when the triggering request is cancelled or rejected so
-        occupants at the (now moot) destination stop seeing a "please
-        vacate" notice for a request that no longer exists.
-        """
-        self.env['tnpd.notification'].sudo().search([
-            ('transfer_request_id', 'in', self.ids),
-            ('action_type', '=', 'tenure_transfer_prompt'),
-            ('is_read', '=', False),
-        ]).write({'is_read': True, 'read_date': fields.Datetime.now()})
+        return self._employee_role(self.employee_id)
 
     def action_cancel(self):
         """Move draft/pending → cancelled."""
@@ -885,7 +744,6 @@ class TransferApprovalRequest(models.Model):
         if self.state not in ('draft', 'pending'):
             raise UserError('Only draft or pending requests can be cancelled.')
         self.write({'state': 'cancelled'})
-        self._clear_tenure_prompts()
 
     def action_return(self):
         """Move pending → returned (for correction). Approver only."""
@@ -983,7 +841,7 @@ class TransferApprovalRequest(models.Model):
             Source prison:      filled_strength -= 1
             Destination prison: filled_strength += 1
         """
-        role = self.employee_id.x_role_id
+        role = self._employee_role(self.employee_id)
         if not role:
             return
 
@@ -1022,6 +880,303 @@ class TransferApprovalRequest(models.Model):
             pv = Vacancy.search([('prison_id', '=', pid)], limit=1)
             if pv:
                 pv.recompute_from_designations()
+
+    # ── Admin-driven direct tenure transfer ───────────────────────────────────
+    #
+    # Officers past the tenure threshold are listed for the admin with the open
+    # posts for their designation (see nearby_vacancies_for). The admin moves them
+    # directly; nobody is notified before that. Moving an officer frees their
+    # old post, and one waiting request for that post is flagged for the admin.
+
+    @api.model
+    def _base_designation(self, designation):
+        """Designation with the (Women)/(Men) suffix removed."""
+        return re.sub(
+            r'\s*\((?:women|men)\)\s*$', '', (designation or '').strip(), flags=re.I,
+        ).strip()
+
+    @api.model
+    def _employee_role(self, employee):
+        """The employee's prison.role: x_role_id, else matched on designation name."""
+        if employee.x_role_id:
+            return employee.x_role_id
+        base = self._base_designation(employee.x_designation)
+        if not base:
+            return self.env['prison.role']
+        return self.env['prison.role'].sudo().search([('name', '=ilike', base)], limit=1)
+
+    @api.model
+    def _employee_source_prison(self, employee):
+        """The employee's most specific current posting."""
+        return (
+            employee.x_sub_jail_id
+            or employee.x_district_jail_id
+            or employee.x_central_jail_id
+            or self.env['prison.jail']
+        )
+
+    @api.model
+    def _jail_jurisdiction(self, jail):
+        """Jurisdiction key: the central prison a jail falls under (itself, if central)."""
+        return (jail.central_jail_id or jail).id
+
+    @api.model
+    def _role_fits_jail(self, role, jail, source=None):
+        """
+        Women roles go to Women institutions, Men roles to General ones. A role
+        open to both stays in the officer's own hierarchy (``source`` is where
+        they are posted now), so a men's warder is not offered a prison for women.
+        """
+        if role.gender_type == 'women':
+            return jail.hierarchy_type == 'women'
+        if role.gender_type == 'men':
+            return jail.hierarchy_type == 'general'
+        if source:
+            return jail.hierarchy_type == source.hierarchy_type
+        return True
+
+    @api.model
+    def _is_central_tier(self, jail):
+        """Central prisons, and the Special Prisons for Women that stand in for them."""
+        return jail.jail_type in _CENTRAL_TIER_TYPES
+
+    @api.model
+    def _distance_km_between(self, jail_a, jail_b):
+        """Straight-line km between two jails' map points, or None if either has none."""
+        if not (jail_a.geo_latitude and jail_a.geo_longitude
+                and jail_b.geo_latitude and jail_b.geo_longitude):
+            return None
+        return geo.whole_km(geo.haversine_km(
+            jail_a.geo_latitude, jail_a.geo_longitude,
+            jail_b.geo_latitude, jail_b.geo_longitude))
+
+    @api.model
+    def nearby_vacancies_for(self, employee):
+        """
+        Open posts the admin may move an over-tenure officer to, for their designation.
+
+        An officer in a central prison is offered the jails under it (district, sub,
+        special sub, ...). An officer in any other jail is offered only their own
+        central prison, never another sub, district or special sub jail. When nothing
+        in the officer's own central prison is open, the nearest other central
+        prisons with an open post are offered instead (at most
+        ``_NEARBY_CENTRAL_LIMIT``, nearest first).
+
+        The officer's own jail, closed or inactive jails, display-only mirror rows
+        and jails the role cannot be posted to are always left out.
+        """
+        employee = employee.sudo()
+        role = self._employee_role(employee)
+        source = self._employee_source_prison(employee)
+        if not role or not source:
+            return []
+        home = source.central_jail_id or source
+
+        rows = self.env['prison.designation.vacancy'].sudo().search([
+            ('role_id', '=', role.id),
+            ('hierarchy_type', '!=', 'general_mirror'),
+            ('prison_id', '!=', source.id),
+        ])
+        own_group, other_centrals = [], []
+        for row in rows:
+            jail = row.prison_id
+            if not jail.active or jail.is_closed or row.vacancy_count <= 0:
+                continue
+            if not self._role_fits_jail(role, jail, source):
+                continue
+            item = {
+                'prison_id':           jail.id,
+                'prison_name':         jail.name or '',
+                'prison_type':         jail.jail_type or '',
+                'district':            jail.district or jail.central_jail_id.district or '',
+                'role_id':             role.id,
+                'vacancy_count':       row.vacancy_count,
+                'sanctioned_strength': row.sanctioned_strength,
+                'filled_strength':     row.filled_strength,
+                'scope':               'own_central',
+                'distance_km':         None,
+            }
+            under_home = self._jail_jurisdiction(jail) == home.id
+            if self._is_central_tier(source):
+                # Central prison officer: the jails under their own central prison.
+                if under_home and not self._is_central_tier(jail):
+                    own_group.append(item)
+            elif jail.id == home.id:
+                # Any other officer: only their own central prison.
+                own_group.append(item)
+            # Both: other central prisons are the fallback.
+            if not under_home and self._is_central_tier(jail):
+                item['scope'] = 'nearby_central'
+                item['distance_km'] = self._distance_km_between(home, jail)
+                other_centrals.append(item)
+
+        if own_group:
+            return sorted(own_group, key=lambda v: (v['prison_name'] or '').lower())
+        # Nearest first; a central prison with no map point goes last.
+        other_centrals.sort(key=lambda v: (
+            v['distance_km'] is None, v['distance_km'] or 0, (v['prison_name'] or '').lower()))
+        return other_centrals[:_NEARBY_CENTRAL_LIMIT]
+
+    @api.model
+    def _destination_vals(self, dest):
+        """requested_* values for a destination at any level of the hierarchy."""
+        central = dest.central_jail_id or dest
+        vals = {'requested_central_prison': central.id}
+        if dest.jail_type not in ('central_jail', 'district_jail'):
+            # Every other type (sub jail, special sub jail, women's sub jail, ...) is
+            # recorded as the sub jail so the order names it, not its central prison.
+            vals['requested_sub_jail'] = dest.id
+            if dest.parent_id and dest.parent_id.jail_type == 'district_jail':
+                vals['requested_district_jail'] = dest.parent_id.id
+        elif dest.jail_type == 'district_jail':
+            vals['requested_district_jail'] = dest.id
+        return vals
+
+    @api.model
+    def direct_tenure_transfer(self, employee, dest, admin_user, remarks=''):
+        """
+        Move an over-tenure officer straight to a vacant post offered by
+        nearby_vacancies_for (own central prison first, else nearby central prisons).
+
+        Checks the officer and the post again here, whatever the list showed:
+        the vacancy may have gone, or the officer may have applied since.
+        Frees the old post, tells the officer, and flags one waiting request
+        for the freed post. Returns (new approved request, flagged request or empty).
+        """
+        employee = employee.sudo()
+        Request = self.sudo()
+
+        if not employee.x_date_present_station or (
+                date.today() - employee.x_date_present_station).days < _TENURE_DAYS_STANDARD:
+            raise UserError(
+                f'{employee.name} has not completed 3 years at the current posting.')
+
+        if Request.search_count([
+            ('employee_id', '=', employee.id),
+            ('state', 'in', ['draft', 'pending']),
+            ('active', '=', True),
+        ]):
+            raise UserError(
+                f'{employee.name} has an open transfer request. Settle it first.')
+
+        role = self._employee_role(employee)
+        source = self._employee_source_prison(employee)
+        if not role or not source:
+            raise UserError(
+                f'{employee.name} has no designation or current posting on record.')
+
+        open_posts = {v['prison_id']: v for v in self.nearby_vacancies_for(employee)}
+        if dest.id not in open_posts:
+            _logger.info(
+                'Direct tenure transfer refused: employee=%d dest=%d has no open post '
+                'for role=%d that the officer at %d can be moved to',
+                employee.id, dest.id, role.id, source.id)
+            raise UserError(
+                f'"{dest.name}" has no vacancy for {role.name} that {employee.name} '
+                f'can be moved to from "{source.name}".')
+
+        tar = Request.with_context(mail_notrack=True).create({
+            'employee_id':      employee.id,
+            'approval_user_id': admin_user.id,
+            'requested_by':     admin_user.id,
+            'approved_by':      admin_user.id,
+            'approved_date':    fields.Datetime.now(),
+            'state':            'approved',
+            'transfer_type':    'admin_grounds',
+            'priority':         'high',
+            'remarks':          remarks or f'Tenure transfer: over 3 years at {source.name}.',
+            **self._current_prison_vals_from_employee(employee),
+            **self._destination_vals(dest),
+        })
+
+        # Vacancy first: it reads the employee's posting before it is overwritten.
+        tar._adjust_vacancy_on_approve()
+        tar._apply_posting_to_employee(
+            employee, admin_user, tar.approved_date, note_prefix='Tenure Transfer (Admin)')
+        tar.with_user(admin_user)._send_transfer_notification(
+            'transfer_approved',
+            f'You have been transferred from {source.name} to {dest.name} '
+            f'(Ref: TRF/{tar.id}) on completion of your tenure. '
+            f'Ordered by: {admin_user.name}.',
+        )
+        tar._create_draft_order()
+        flagged = tar._flag_backfill_candidate(source, role)
+        _logger.info(
+            'Direct tenure transfer: TRF/%d employee=%d %s -> %s by user=%d',
+            tar.id, employee.id, source.name, dest.name, admin_user.id)
+        return tar, flagged
+
+    def _flag_backfill_candidate(self, freed_prison, role):
+        """
+        Flag the oldest pending request waiting for the post just freed.
+
+        One post is freed, so one request is flagged; the admin approves it.
+        Requests already flagged by an earlier transfer are skipped.
+        Returns the flagged request, or an empty recordset.
+        """
+        self.ensure_one()
+        waiting = self.sudo().search([
+            ('state', '=', 'pending'),
+            ('active', '=', True),
+            ('backfill_ready', '=', False),
+            ('employee_id', '!=', self.employee_id.id),
+            '|', '|',
+            ('requested_sub_jail', '=', freed_prison.id),
+            ('requested_district_jail', '=', freed_prison.id),
+            ('requested_central_prison', '=', freed_prison.id),
+        ], order='create_date asc, id asc')
+
+        role_base = (role.name or '').strip().lower()
+        for req in waiting:
+            if self._base_designation(req.employee_id.x_designation).lower() != role_base:
+                continue
+            if req._get_destination_prison() != freed_prison:
+                continue
+            req.write({
+                'backfill_ready': True,
+                'backfill_note': (
+                    f'A post for {role.name} at {freed_prison.name} was just freed '
+                    f'(TRF/{self.id}). Ready for approval.'
+                ),
+            })
+            _logger.info(
+                'Backfill: request %d flagged for freed post at prison=%d role=%d',
+                req.id, freed_prison.id, role.id)
+            return req
+        return self.browse()
+
+    def _apply_posting_to_employee(self, emp, approved_by_user, approved_date_now, note_prefix='Transfer Approved'):
+        """Write this request's destination to the employee and log it in their service history."""
+        self.ensure_one()
+        old_central  = emp.x_central_jail_id.name  or emp.x_central_prison  or '-'
+        old_district = emp.x_district_jail_id.name or emp.x_district_jail   or '-'
+        old_sub      = emp.x_sub_jail_id.name      or emp.x_sub_jail         or '-'
+
+        new_central  = self.requested_central_prison.name
+        new_district = self.requested_district_jail.name
+        new_sub      = self.requested_sub_jail.name
+
+        history_line = (
+            f"[{approved_date_now.strftime('%d-%b-%Y')}] {note_prefix} | "
+            f"From: {old_central} / {old_district} / {old_sub} "
+            f"→ To: {new_central} / {new_district} / {new_sub} | "
+            f"By: {approved_by_user.name} | "
+            f"Ref: TRF/{self.id}"
+        )
+        existing_history = emp.x_service_history or ''
+        emp.write({
+            'x_central_jail_id':      self.requested_central_prison.id,
+            'x_district_jail_id':     self.requested_district_jail.id,
+            'x_sub_jail_id':          self.requested_sub_jail.id,
+            'x_central_prison':       new_central,
+            'x_district_jail':        new_district,
+            'x_sub_jail':             new_sub,
+            'x_date_present_station': approved_date_now.date(),
+            'x_service_history': (
+                history_line + '\n' + existing_history
+                if existing_history.strip() else history_line
+            ),
+        })
 
     def _execute_approval(self, approved_by_user, now):
         """Apply the approval — update employee posting, set state, notify."""
@@ -1093,7 +1248,6 @@ class TransferApprovalRequest(models.Model):
             f'Your transfer request (Ref: TRF/{self.id}) has been rejected. '
             f'Please contact your administrator for more information.',
         )
-        self._clear_tenure_prompts()
 
     @api.model
     def _lookup_jail(self, jail_type, name):
