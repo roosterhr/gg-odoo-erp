@@ -6,7 +6,9 @@ Institution master: one institution with everything linked to it
 ================================================================
 
 GET /api/jails/<id>/overview
-    One institution with its staff, vacancy, requests and transfers (and the jails under it).
+    One institution with its staff, vacancy, requests and transfers, and the list of jails under
+    it. Staff, requests and transfers are those posted AT this institution only: a central
+    prison does not include the officers of the jails under it (open that jail for them).
     Optional: ?staff_limit=50&q=<name or code>. Officers, requests and transfers follow the
     caller's area, as everywhere else. Closed institutions are included and say so.
 """
@@ -14,17 +16,61 @@ GET /api/jails/<id>/overview
 import json
 import logging
 
-from odoo import http
+from odoo import SUPERUSER_ID, http
+from odoo.api import Environment
 from odoo.http import request
 
+from odoo.addons.prison_jail_master.raven_shim import raven_log
 from ..scope import scoped
+from odoo.addons.tnpd_prison_vacancy.controllers.vacancy_api import _CANONICAL_IDS
+from .employee_api import EmployeeAPI
 
 _logger = logging.getLogger(__name__)
+
+
+def _vacancy_of(jail):
+    """
+    One institution's sanctioned / filled / vacancy, counted the way the Vacancy page counts it:
+    the sum of its per-role rows (six canonical roles). The prison-level header row can drift
+    from those rows, so it is used only when the institution has no per-role rows at all.
+    """
+    root = Environment(request.cr, SUPERUSER_ID, {})
+    rows = root['prison.designation.vacancy'].search([
+        ('prison_id', '=', jail.id),
+        ('role_id', 'in', list(_CANONICAL_IDS)),
+        ('role_id.active', '=', True),
+        ('hierarchy_type', 'in', ['general', 'women']),
+    ])
+    if rows:
+        s = sum(rows.mapped('sanctioned_strength'))
+        f = sum(rows.mapped('filled_strength'))
+        raven_log(level='DEBUG', criticality='P4', message='institution vacancy from role rows',
+                  context={'dependency_name': 'postgres', 'operation': 'vacancy_role_rows', 'duration_ms': 0,
+                           'result': 'ok', 'error_class': '', 'attempt': 1, 'trace_id': '',
+                           'final_status': 'role_rows', 'reason_code': 'ROLE_ROWS_PRESENT'})
+        return {'sanctioned': s, 'occupied': f, 'vacancy': s - f}
+    header = root['prison.vacancy'].with_context(active_test=False).search(
+        [('prison_id', '=', jail.id)], limit=1)
+    raven_log(level='WARN', criticality='P3', message='institution has no role rows, vacancy falls back to header',
+              error_code='VACANCY_HEADER_FALLBACK',
+              context={'dependency_name': 'postgres', 'operation': 'vacancy_header_fallback', 'duration_ms': 0,
+                       'result': 'header_missing' if not header else 'header_used', 'error_class': '',
+                       'attempt': 1, 'trace_id': '', 'final_status': 'fallback',
+                       'reason_code': 'NO_ROLE_ROWS', 'prison_id': jail.id})
+    if not header:
+        return None
+    return {'sanctioned': header.sanctioned_strength, 'occupied': header.occupied_count,
+            'vacancy': header.vacancy_count}
 
 
 class JailMasterApiController(http.Controller):
 
     def _json(self, data, status=200):
+        raven_log(level='DEBUG', criticality='P4', message='institution api response',
+                  context={'dependency_name': 'werkzeug_response', 'operation': 'make_response',
+                           'duration_ms': 0, 'result': 'ok' if status < 400 else 'error',
+                           'error_class': '', 'attempt': 1, 'trace_id': '',
+                           'final_status': status, 'reason_code': 'RESPONSE'})
         return request.make_response(
             json.dumps(data, default=str),
             headers=[('Content-Type', 'application/json')], status=status,
@@ -39,19 +85,37 @@ class JailMasterApiController(http.Controller):
             return None, self._err('Authentication required', 401)
         user = request.env['res.users'].sudo().browse(uid)
         if user.share or not (user.has_group('base.group_system') or user.has_group('base.group_erp_manager')):
+            raven_log(level='WARN', criticality='P3', message='institution api: admin privileges required',
+                      error_code='JAIL_MASTER_FORBIDDEN',
+                      context={'actor': uid, 'requested_action': 'institution_overview',
+                               'resource': 'prison.jail', 'required_permission': 'admin',
+                               'decision': 'deny', 'reason_code': 'NOT_ADMIN', 'policy_version': '1',
+                               'dependency_name': 'res.users', 'operation': 'has_group', 'duration_ms': 0,
+                               'result': 'denied', 'error_class': '', 'attempt': 1, 'trace_id': '',
+                               'final_status': 403})
             return None, self._err('Admin privileges required', 403)
         return uid, None
 
     # ── one institution, with everything linked to it ─────────────────────────
 
     @staticmethod
-    def _with_descendants(jail):
-        Jail = jail.with_context(active_test=False)
-        found, level = jail, jail
-        while level:
-            level = Jail.search([('parent_id', 'in', level.ids)]) - found
-            found |= level
-        return found
+    def _posted_at(sub, district, central, jail_id):
+        """
+        Domain for "this record is at exactly this institution" (used for requests and transfers).
+
+        A record carries the whole chain (a sub-jail officer also has the district and central
+        prison links), so the place it is at is the most specific link that is set: sub-jail,
+        else district, else central prison. Matching any link would count the jails under a
+        prison as the prison's own.
+        """
+        return ['|', '|',
+                (sub, '=', jail_id),
+                '&', (sub, '=', False), (district, '=', jail_id),
+                '&', '&', (sub, '=', False), (district, '=', False), (central, '=', jail_id)]
+
+    def _vacancy_of(self, jail):
+        """The Vacancy page's figures for one institution (sum of its per-role rows)."""
+        return _vacancy_of(jail)
 
     @http.route('/api/jails/<int:jail_id>/overview', auth='none', type='http', methods=['GET'], csrf=False)
     def overview(self, jail_id, **kw):
@@ -60,16 +124,30 @@ class JailMasterApiController(http.Controller):
             return err
         jail = request.env['prison.jail'].sudo().with_context(active_test=False).browse(jail_id).exists()
         if not jail:
+            raven_log(level='WARN', criticality='P3', message='institution overview: institution not found',
+                      error_code='JAIL_NOT_FOUND',
+                      context={'final_status': 404, 'result': 'not_found', 'reason_code': 'JAIL_NOT_FOUND',
+                               'duration_ms': 0, 'jail_id': jail_id,
+                               'dependency_name': 'postgres', 'operation': 'jail_lookup',
+                               'error_class': '', 'attempt': 1, 'trace_id': ''})
             return self._err('Institution not found', 404)
         try:
             limit = max(1, min(200, int(kw.get('staff_limit', 50))))
         except (TypeError, ValueError):
+            raven_log(level='WARN', criticality='P4', message='institution overview: bad staff_limit, default used',
+                      error_code='JAIL_BAD_STAFF_LIMIT',
+                      context={'triggering_error': 'ValueError', 'attempt': 1, 'max_attempts': 1, 'backoff_ms': 0,
+                               'recovery_selected': 'default_limit', 'fallback_target': 50,
+                               'exit_condition': 'default_applied', 'result': 'recovered',
+                               'dependency_name': 'request_params', 'operation': 'parse_staff_limit',
+                               'error_class': 'ValueError', 'trace_id': ''})
             limit = 50
-        ids = self._with_descendants(jail).ids
 
         Employee = scoped(request.env, 'hr.employee')
-        posted = [('active', '=', True), '|', '|', ('x_central_jail_id', 'in', ids),
-                  ('x_district_jail_id', 'in', ids), ('x_sub_jail_id', 'in', ids)]
+        # The very same "posted at this institution" rule the Employees list uses for its jail
+        # filter (most specific link wins, and the original text posting stands in for an officer
+        # with no link yet), so this drawer and that list always show the same people.
+        posted = EmployeeAPI()._build_filter_domain({'jail_id': str(jail.id)})
         staff_domain = list(posted)
         if kw.get('q'):
             staff_domain += ['|', ('name', 'ilike', kw['q']), ('x_employee_code', 'ilike', kw['q'])]
@@ -79,12 +157,11 @@ class JailMasterApiController(http.Controller):
             key = emp.x_designation or 'Unassigned'
             by_designation[key] = by_designation.get(key, 0) + 1
 
-        vacancy = request.env['prison.vacancy'].sudo().with_context(active_test=False).search(
-            [('prison_id', '=', jail.id)], limit=1)
+        vacancy = self._vacancy_of(jail)
 
         Request = scoped(request.env, 'transfer.approval.request')
-        places = lambda prefix: ['|', '|', (prefix + 'central_prison', 'in', ids),
-                                 (prefix + 'district_jail', 'in', ids), (prefix + 'sub_jail', 'in', ids)]
+        places = lambda prefix: self._posted_at(
+            prefix + 'sub_jail', prefix + 'district_jail', prefix + 'central_prison', jail.id)
         incoming = Request.search(places('requested_') + [('state', 'in', ('pending', 'approved'))], order='id desc', limit=30)
         outgoing = Request.search(places('current_') + [('state', 'in', ('pending', 'approved'))], order='id desc', limit=30)
 
@@ -98,6 +175,11 @@ class JailMasterApiController(http.Controller):
                 'to': (r.requested_sub_jail or r.requested_district_jail or r.requested_central_prison).name or '',
             }
 
+        raven_log(level='INFO', criticality='P4', message='institution overview served',
+                  context={'final_status': 200, 'result': 'ok', 'reason_code': 'OVERVIEW_OK', 'duration_ms': 0,
+                           'jail_id': jail.id, 'staff_total': len(staff),
+                           'dependency_name': 'postgres', 'operation': 'overview_queries',
+                           'error_class': '', 'attempt': 1, 'trace_id': ''})
         return self._json({
             'success': True,
             'institution': {
@@ -118,10 +200,7 @@ class JailMasterApiController(http.Controller):
                     'posting': (e.x_sub_jail_id or e.x_district_jail_id or e.x_central_jail_id).name or '',
                 } for e in staff],
             },
-            'vacancy': {
-                'sanctioned': vacancy.sanctioned_strength, 'occupied': vacancy.occupied_count,
-                'vacancy': vacancy.vacancy_count,
-            } if vacancy else None,
+            'vacancy': vacancy,
             'requests': {
                 'incoming': [fmt(r) for r in incoming if r.state == 'pending'],
                 'outgoing': [fmt(r) for r in outgoing if r.state == 'pending'],

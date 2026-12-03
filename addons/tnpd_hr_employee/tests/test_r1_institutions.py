@@ -263,6 +263,10 @@ class TestClosedJailsAndOverview(HttpCase):
             'prison_id': cls.closed.id, 'prison_name': cls.closed.name, 'prison_type': 'sub_jail',
             'sanctioned_strength': 10, 'occupied_count': 6, 'vacancy_count': 4, 'active': False})
         cls.fx.officers[0].x_sub_jail_id = cls.closed
+        # one officer posted at the central prison itself (no sub-jail or district link)
+        cls.central_officer = cls.env['hr.employee'].create({
+            'name': 'R1Over Central Officer', 'x_employee_code': 'R1OVER-9100',
+            'x_designation': 'Grade I Warder (Men)', 'x_central_jail_id': cls.fx.src_central.id})
 
     def _get(self, path, login='r1_over@test.local'):
         http_login(self, login)
@@ -317,14 +321,90 @@ class TestClosedJailsAndOverview(HttpCase):
         self.assertEqual(data['staff']['employees'][0]['name'], self.fx.officers[0].name)
         self.assertEqual(data['vacancy']['vacancy'], 4)
 
-    def test_the_overview_of_a_prison_includes_the_jails_under_it(self):
+    def test_the_overview_of_a_prison_counts_only_the_officers_posted_there(self):
         data = self._get('/api/jails/%s/overview' % self.fx.src_central.id).json()
-        self.assertEqual(data['staff']['total'], 4)  # the three officers, the closed one among them, plus the other designation
+        # the four officers in the jails under it are not this prison's staff
+        self.assertEqual(data['staff']['total'], 1)
+        self.assertEqual([e['name'] for e in data['staff']['employees']], [self.central_officer.name])
+        self.assertEqual(data['staff']['employees'][0]['posting'], self.fx.src_central.name)
+        # the jails under it are still listed, to open one for its own staff
         self.assertIn(self.closed.id, [c['id'] for c in data['institution']['children']])
+        self.assertIn(self.fx.src_sub.id, [c['id'] for c in data['institution']['children']])
+
+    def test_the_overview_of_a_sub_jail_counts_its_own_officers(self):
+        data = self._get('/api/jails/%s/overview' % self.fx.src_sub.id).json()
+        # officers 2 and 3 plus the other designation; officer 1 was moved to the closed jail
+        self.assertEqual(data['staff']['total'], 3)
+        self.assertEqual({e['posting'] for e in data['staff']['employees']}, {self.fx.src_sub.name})
+
+    def test_every_officer_is_counted_at_exactly_one_institution(self):
+        jails = [self.fx.src_central, self.fx.src_sub, self.closed, self.fx.dst_central, self.fx.dst_sub]
+        seen = []
+        for jail in jails:
+            data = self._get('/api/jails/%s/overview' % jail.id).json()
+            names = [e['name'] for e in data['staff']['employees']]
+            self.assertEqual(data['staff']['total'], len(names), jail.name)
+            # the by-designation figures add up to the same total
+            self.assertEqual(sum(d['count'] for d in data['staff']['by_designation']), data['staff']['total'])
+            seen += names
+        self.assertEqual(len(seen), len(set(seen)))
+        self.assertEqual(len(seen), 5)  # the three officers, the other designation and the central one
+
+    def test_an_officer_with_only_the_text_posting_is_counted_at_that_prison_not_under_it(self):
+        Jail, Employee = self.env['prison.jail'], self.env['hr.employee']
+        prison = Jail.create({'name': 'R1Over Legacy', 'jail_type': 'central_jail'})
+        sub = Jail.create({'name': 'R1Over Legacy Sub', 'jail_type': 'sub_jail', 'parent_id': prison.id})
+        text_only = Employee.create({
+            'name': 'R1Over Text Only', 'x_employee_code': 'R1OVER-9200',
+            'x_designation': 'Grade I Warder (Men)', 'x_central_prison': 'Central Prison, R1Over Legacy'})
+        linked_below = Employee.create({
+            'name': 'R1Over Linked Below', 'x_employee_code': 'R1OVER-9201',
+            'x_designation': 'Grade I Warder (Men)', 'x_central_jail_id': prison.id, 'x_sub_jail_id': sub.id})
+        at_prison = self._get('/api/jails/%s/overview' % prison.id).json()['staff']
+        at_sub = self._get('/api/jails/%s/overview' % sub.id).json()['staff']
+        self.assertEqual([e['name'] for e in at_prison['employees']], [text_only.name])
+        self.assertEqual([e['name'] for e in at_sub['employees']], [linked_below.name])
+
+    def test_the_overview_staff_is_what_the_employee_list_shows_for_that_jail(self):
+        for jail in (self.fx.src_central, self.fx.src_sub, self.closed):
+            overview = self._get('/api/jails/%s/overview?staff_limit=200' % jail.id).json()['staff']
+            listed = self._get('/api/employees?jail_id=%s&limit=100' % jail.id).json()
+            names = sorted(e['name'] for e in listed.get('employees', listed.get('data', [])))
+            self.assertEqual(sorted(e['name'] for e in overview['employees']), names, jail.name)
+
+    def test_the_overview_vacancy_is_the_sum_of_the_role_rows_not_the_drifted_header(self):
+        Detail = self.env['prison.designation.vacancy']
+        jail = self.fx.src_sub
+        header = self.env['prison.vacancy'].search([('prison_id', '=', jail.id)], limit=1)
+        vals = {'prison_name': jail.name, 'prison_type': 'sub_jail', 'sanctioned_strength': 99,
+                'occupied_count': 90, 'vacancy_count': 9}
+        header.write(vals) if header else self.env['prison.vacancy'].create(dict(vals, prison_id=jail.id))
+        Detail.search([('prison_id', '=', jail.id)]).unlink()
+        Detail.create({'prison_id': jail.id, 'role_id': 1, 'sanctioned_strength': 4, 'filled_strength': 3})
+        Detail.create({'prison_id': jail.id, 'role_id': 5, 'sanctioned_strength': 6, 'filled_strength': 6})
+        vacancy = self._get('/api/jails/%s/overview' % jail.id).json()['vacancy']
+        self.assertEqual(vacancy, {'sanctioned': 10, 'occupied': 9, 'vacancy': 1})
+        # with no role rows the prison-level figures stand in
+        Detail.search([('prison_id', '=', jail.id)]).unlink()
+        vacancy = self._get('/api/jails/%s/overview' % jail.id).json()['vacancy']
+        self.assertEqual(vacancy['sanctioned'], 99)
+
+    def test_requests_of_a_sub_jail_officer_do_not_show_on_the_prison(self):
+        request = self.env['transfer.approval.request'].create({
+            'employee_id': self.fx.officers[1].id, 'transfer_type': 'request',
+            'current_central_prison': self.fx.src_central.id, 'current_sub_jail': self.fx.src_sub.id,
+            'requested_central_prison': self.fx.dst_central.id, 'requested_sub_jail': self.fx.dst_sub.id,
+            'approval_user_id': self.env.user.id, 'requested_by': self.env.user.id, 'state': 'pending'})
+        sub = self._get('/api/jails/%s/overview' % self.fx.src_sub.id).json()
+        prison = self._get('/api/jails/%s/overview' % self.fx.src_central.id).json()
+        self.assertIn(request.id, [r['id'] for r in sub['requests']['outgoing']])
+        self.assertNotIn(request.id, [r['id'] for r in prison['requests']['outgoing']])
+        dst_sub = self._get('/api/jails/%s/overview' % self.fx.dst_sub.id).json()
+        self.assertIn(request.id, [r['id'] for r in dst_sub['requests']['incoming']])
 
     def test_the_overview_follows_the_callers_area(self):
         own = self._get('/api/jails/%s/overview' % self.fx.src_central.id, 'r1_reg@test.local').json()
-        self.assertEqual(own['staff']['total'], 4)
+        self.assertEqual(own['staff']['total'], 1)
         elsewhere = self._get('/api/jails/%s/overview' % self.fx.dst_central.id, 'r1_reg@test.local').json()
         self.assertEqual(elsewhere['staff']['total'], 0)
 
