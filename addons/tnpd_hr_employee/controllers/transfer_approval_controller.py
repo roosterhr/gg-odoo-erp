@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from urllib.parse import quote
 
 from odoo import fields, http
+from odoo.exceptions import UserError
 from odoo.http import request
 
 from ..scope import require_hq, scoped
@@ -223,6 +224,8 @@ class TransferApprovalController(http.Controller):
             'priority':         getattr(rec, 'priority', '') or '',
             'tenure_years':     tenure_years,
             'is_swap':          bool(getattr(rec, 'is_swap', False)),
+            'backfill_ready':   bool(rec.backfill_ready),
+            'backfill_note':    rec.backfill_note or '',
             'swap_partner_id':  rec.swap_partner_id.id if getattr(rec, 'swap_partner_id', False) else None,
             # Supporting documents sent by the officer
             'documents_required': rec._needs_documents(),
@@ -284,40 +287,7 @@ class TransferApprovalController(http.Controller):
 
     def _apply_transfer_to_employee(self, emp, tar, approved_by_user, approved_date_now, note_prefix='Transfer Approved'):
         """Write jail posting fields to the employee record and append service history."""
-        old_central  = emp.x_central_jail_id.name  or emp.x_central_prison  or '-'
-        old_district = emp.x_district_jail_id.name or emp.x_district_jail   or '-'
-        old_sub      = emp.x_sub_jail_id.name      or emp.x_sub_jail         or '-'
-
-        new_central  = tar.requested_central_prison.name
-        new_district = tar.requested_district_jail.name
-        new_sub      = tar.requested_sub_jail.name
-
-        approved_date_str = approved_date_now.strftime('%d-%b-%Y')
-
-        history_line = (
-            f"[{approved_date_str}] {note_prefix} | "
-            f"From: {old_central} / {old_district} / {old_sub} "
-            f"→ To: {new_central} / {new_district} / {new_sub} | "
-            f"By: {approved_by_user.name} | "
-            f"Ref: TRF/{tar.id}"
-        )
-        existing_history = emp.x_service_history or ''
-        updated_history = (
-            history_line + '\n' + existing_history
-            if existing_history.strip()
-            else history_line
-        )
-
-        emp.write({
-            'x_central_jail_id':      tar.requested_central_prison.id,
-            'x_district_jail_id':     tar.requested_district_jail.id,
-            'x_sub_jail_id':          tar.requested_sub_jail.id,
-            'x_central_prison':       new_central,
-            'x_district_jail':        new_district,
-            'x_sub_jail':             new_sub,
-            'x_date_present_station': approved_date_now.date(),
-            'x_service_history':      updated_history,
-        })
+        tar._apply_posting_to_employee(emp, approved_by_user, approved_date_now, note_prefix)
 
     # ==================================================================
     # API 0 – Prison / Jail Master Lookup
@@ -530,9 +500,6 @@ class TransferApprovalController(http.Controller):
                 'Transfer request %d created — employee=%d by user=%d',
                 new_request.id, employee.id, uid,
             )
-
-            # create() triggers prompt_tenure_candidates_if_no_vacancy() automatically
-            # (see the model's create()/write() hooks) since state='pending' above.
 
             return self._ok(
                 'Transfer approval request created successfully',
@@ -1509,7 +1476,6 @@ class TransferApprovalController(http.Controller):
                     limit=limit,
                     search=kwargs.get('search', ''),
                     exclude_applied=False,
-                    prompted_only=kwargs.get('vacancy_prompted') == 'true',
                 )
             )
 
@@ -1558,7 +1524,6 @@ class TransferApprovalController(http.Controller):
                     limit=limit,
                     search=kwargs.get('search', ''),
                     exclude_applied=True,
-                    prompted_only=kwargs.get('vacancy_prompted') == 'true',
                 )
             )
 
@@ -1566,7 +1531,7 @@ class TransferApprovalController(http.Controller):
             _logger.exception('GET /api/transfer/eligible-admin failed: %s', exc)
             return self._err('Internal server error', status=500)
 
-    def _get_eligible_employees(self, uid, page, limit, search, exclude_applied, prompted_only=False):
+    def _get_eligible_employees(self, uid, page, limit, search, exclude_applied):
         """
         Shared logic for eligible-tenure and eligible-admin endpoints.
 
@@ -1575,6 +1540,7 @@ class TransferApprovalController(http.Controller):
         """
         env = request.env(user=uid)
         today = date.today()
+        Request = env['transfer.approval.request']
 
         # Find employees with tenure >= 3 years
         emp_domain = [('x_date_present_station', '!=', False)]
@@ -1619,25 +1585,6 @@ class TransferApprovalController(http.Controller):
             has_any_vacancy = bool(Vacancy.search([('vacancy_count', '>', 0)], limit=1))
         except Exception:
             pass  # prison.vacancy may not be installed
-
-        # Officers with a live "please vacate" prompt (sent when an incoming
-        # transfer request found no vacancy for their position at their prison)
-        prompted_ids = set()
-        try:
-            all_ids = [emp.id for emp, _d in eligible]
-            if all_ids:
-                notes = env['tnpd.notification'].sudo().search_read([
-                    ('employee_id', 'in', all_ids),
-                    ('action_type', '=', 'tenure_transfer_prompt'),
-                    ('is_read', '=', False),
-                ], ['employee_id'])
-                prompted_ids = {n['employee_id'][0] for n in notes}
-        except Exception:
-            pass
-        prompted_count = sum(1 for emp, _d in eligible if emp.id in prompted_ids)
-
-        if prompted_only:
-            eligible = [t for t in eligible if t[0].id in prompted_ids]
 
         # Paginate
         total_count = len(eligible)
@@ -1730,13 +1677,14 @@ class TransferApprovalController(http.Controller):
                     'name': sub_name,
                 },
                 'current_jail_level':      current_jail_level,
+                'current_prison_type':     Request._employee_source_prison(emp.sudo()).jail_type or '',
                 'date_present_station':   str(emp.x_date_present_station),
                 'eligible_since':         str(eligible_since_date),
                 'tenure_years':           tenure_years,
                 'is_eligible':            True,
                 'has_vacancy_elsewhere':  emp_vacancy,
-                # An incoming transfer request is waiting for this officer's post
-                'vacancy_prompted':       emp.id in prompted_ids,
+                # Open posts for this officer's designation in the same district
+                'nearby_vacancies':       Request.nearby_vacancies_for(emp),
                 # Vacancy details for current posting (None if prison.vacancy not installed)
                 'current_prison_vacancy': vacancy_detail,
             })
@@ -1747,7 +1695,6 @@ class TransferApprovalController(http.Controller):
             'limit':          limit,
             'total_count':    total_count,
             'total':          total_count,
-            'prompted_count': prompted_count,
             'employees':      data,
             'data':           data,
         }
@@ -2167,6 +2114,10 @@ class TransferApprovalController(http.Controller):
             ])
             emp_with_open = set(open_reqs.mapped('employee_id').ids)
 
+            # Where each officer could be moved: open posts for their
+            # designation in other prisons of the same district. The approver
+            # transfers from here, which frees the post this request needs.
+            Request = env['transfer.approval.request']
             today = date.today()
             records = [{
                 'employee_id':      e.id,
@@ -2176,12 +2127,14 @@ class TransferApprovalController(http.Controller):
                 'posting_date':     str(e.x_date_present_station),
                 'tenure_years':     round((today - e.x_date_present_station).days / 365.25, 1),
                 'has_open_request': e.id in emp_with_open,
+                'nearby_vacancies': Request.nearby_vacancies_for(e),
             } for e in occupants]
 
             return self._json_response({
                 'success':         True,
                 'prison_id':       jail.id,
                 'prison_name':     jail.name or '',
+                'prison_type':     jail.jail_type or '',
                 'threshold_label': '3 years',
                 'count':           len(records),
                 'records':         records,
@@ -2192,8 +2145,12 @@ class TransferApprovalController(http.Controller):
             return self._err('Internal server error', status=500)
 
     # ==================================================================
-    # API 13c – Notify over-tenure occupants to apply for tenure transfer
+    # API 13c – Notify over-tenure occupants (RETIRED)
     # POST /api/transfer/notify-overstay
+    #
+    # Senior officers are no longer nudged to apply. The admin sees them on the
+    # Tenure tab and moves them directly (API 13d). The route is kept so a
+    # frontend that still posts here gets a harmless answer during rollout.
     # ==================================================================
 
     @http.route(
@@ -2204,15 +2161,48 @@ class TransferApprovalController(http.Controller):
         csrf=False,
     )
     def notify_overstay(self, **_kwargs):
+        """Retired: sends nothing. Kept for clients that still call it."""
+        denied = require_hq(request.session.uid)
+        if denied:
+            return denied
+        uid, err = self._require_auth()
+        if err:
+            return err
+        _logger.info('notify-overstay called by user=%d: retired, nothing sent', uid)
+        return self._json_response({
+            'success':    True,
+            'sent':       0,
+            'skipped':    0,
+            'deprecated': True,
+            'message':    'Officers are no longer notified. Use Tenure Transfers to move them directly.',
+        })
+
+    # ==================================================================
+    # API 13d – Direct tenure transfer by the admin
+    # POST /api/transfer/direct-tenure-transfer
+    # ==================================================================
+
+    @http.route(
+        '/api/transfer/direct-tenure-transfer',
+        auth='none',
+        type='http',
+        methods=['POST'],
+        csrf=False,
+    )
+    def direct_tenure_transfer(self, **_kwargs):
         """
-        Send a "please apply for your tenure transfer" notification to every
-        over-tenure occupant of the given prison who does not already have an
-        open transfer request or an unread prompt.
+        Admin moves an over-tenure officer straight to a vacant post in the
+        same district. No approval step.
 
         Body (JSON)
         -----------
-        prison_id   int  required  (prison.jail id)
-        request_id  int  optional  (transfer request that triggered this)
+        employee_id    int  required
+        prison_id      int  required  (prison.jail id of the destination)
+        remarks        str  optional
+
+        On success the officer is notified, their old post is released, and
+        one pending request waiting for that post (if any) is flagged for the
+        admin. The response names it under ``backfill``.
         """
         denied = require_hq(request.session.uid)
         if denied:
@@ -2226,89 +2216,53 @@ class TransferApprovalController(http.Controller):
             if err:
                 return err
 
-            try:
-                prison_id = int(data.get('prison_id', 0))
-            except (TypeError, ValueError):
-                prison_id = 0
-            if not prison_id:
-                return self._err('Missing or invalid prison_id')
-
-            request_id = data.get('request_id') or False
+            missing = [f for f in ('employee_id', 'prison_id') if not data.get(f)]
+            if missing:
+                return self._err(f'Missing required fields: {", ".join(missing)}')
 
             env = request.env(user=uid)
-            jail = env['prison.jail'].sudo().browse(prison_id)
-            if not jail.exists():
-                return self._err('Prison not found', status=404)
+            employee = self._resolve_employee(env, data['employee_id'])
+            if not employee.exists():
+                return self._err('Employee not found', status=404)
 
-            cutoff = date.today() - timedelta(days=_TENURE_DAYS_STANDARD)
-            years_label = '3 years'
+            try:
+                dest = env['prison.jail'].sudo().browse(int(data['prison_id']))
+            except (TypeError, ValueError):
+                return self._err('prison_id must be an integer')
+            if not dest.exists():
+                return self._err('Destination prison not found', status=404)
 
-            # Same six-branch M2O + legacy-text domain as overstay_occupants
-            occupants = scoped(env, 'hr.employee').search([
-                ('active', '=', True),
-                ('x_employee_code', '!=', False),
-                ('x_date_present_station', '!=', False),
-                ('x_date_present_station', '<=', str(cutoff)),
-                '|', '|', '|', '|', '|',
-                ('x_central_jail_id',  '=',      jail.id),
-                ('x_district_jail_id', '=',      jail.id),
-                ('x_sub_jail_id',      '=',      jail.id),
-                ('x_central_prison',   '=ilike', jail.name),
-                ('x_district_jail',    '=ilike', jail.name),
-                ('x_sub_jail',         '=ilike', jail.name),
-            ])
+            admin_user = env['res.users'].sudo().browse(uid)
+            Request = env['transfer.approval.request']
+            source = Request._employee_source_prison(employee.sudo())
+            role = Request._employee_role(employee.sudo())
 
-            # Optional designation filter — notify only same-role occupants
-            occupants = self._filter_occupants_by_role(env, occupants, data.get('role_id'))
+            try:
+                with env.cr.savepoint():
+                    tar, flagged = Request.direct_tenure_transfer(
+                        employee, dest, admin_user,
+                        remarks=(data.get('remarks') or '').strip(),
+                    )
+            except UserError as exc:
+                return self._err(str(exc))
 
-            # Skip occupants with an open transfer request of their own
-            open_reqs = scoped(env, 'transfer.approval.request').search([
-                ('employee_id', 'in', occupants.ids),
-                ('state', 'in', ['draft', 'pending']),
-                ('active', '=', True),
-            ])
-            candidates = occupants - open_reqs.mapped('employee_id')
-
-            Notification = env['tnpd.notification'].sudo()
-            sent, skipped = 0, len(occupants) - len(candidates)
-            for emp in candidates:
-                # One live prompt per officer — do not spam
-                existing = Notification.search([
-                    ('employee_id', '=', emp.id),
-                    ('action_type', '=', 'tenure_transfer_prompt'),
-                    ('is_read', '=', False),
-                ], limit=1)
-                if existing:
-                    skipped += 1
-                    continue
-                Notification.create({
-                    'employee_id':         emp.id,
-                    'transfer_request_id': int(request_id) if request_id else False,
-                    'notification_type':   'general',
-                    'action_type':         'tenure_transfer_prompt',
-                    'message': (
-                        f'You have served more than {years_label} at {jail.name}. '
-                        f'An incoming transfer request for your position is waiting '
-                        f'for a vacancy. Please apply for your tenure transfer at '
-                        f'the earliest.'
-                    ),
-                    'sent_by': uid,
-                })
-                sent += 1
-
-            _logger.info(
-                'notify-overstay: prison=%d sent=%d skipped=%d by user=%d',
-                jail.id, sent, skipped, uid,
-            )
             return self._json_response({
-                'success': True,
-                'prison_id': jail.id,
-                'sent': sent,
-                'skipped': skipped,
+                'success':    True,
+                'message':    'Transfer completed. The officer has been notified.',
+                'request_id': tar.id,
+                'released': {
+                    'prison_id':   source.id,
+                    'prison_name': source.name or '',
+                    'role':        role.name or '',
+                },
+                'backfill': {
+                    'request_id':    flagged.id,
+                    'employee_name': flagged.employee_id.name or '',
+                } if flagged else None,
             })
 
         except Exception as exc:
-            _logger.exception('POST /api/transfer/notify-overstay failed: %s', exc)
+            _logger.exception('POST /api/transfer/direct-tenure-transfer failed: %s', exc)
             return self._err('Internal server error', status=500)
 
     # ==================================================================
