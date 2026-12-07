@@ -3,3 +3,4 @@
 
 from . import test_geo
 from . import test_geo_seed
+from . import test_vacancy_statement
