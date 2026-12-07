@@ -15,7 +15,7 @@ GET /api/jails/<id>/overview
 
 import json
 import logging
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from odoo import SUPERUSER_ID, http
 from odoo.api import Environment
@@ -29,7 +29,7 @@ from .employee_api import EmployeeAPI
 _logger = logging.getLogger(__name__)
 
 
-def _vacancy_of(jail) -> Optional[Dict[str, int]]:
+def _vacancy_of(jail: Any) -> Optional[Dict[str, int]]:
     """
     One institution's sanctioned / filled / vacancy, counted the way the Vacancy page counts it
     (see prison_jail_master.vacancy_rule): the sum of its per-role rows, with the prison-level
@@ -62,7 +62,8 @@ def _vacancy_of(jail) -> Optional[Dict[str, int]]:
 
 class JailMasterApiController(http.Controller):
 
-    def _json(self, data, status=200):
+    def _json(self, data: Dict[str, Any], status: int = 200) -> Any:
+        """JSON HTTP response for `data`."""
         raven_log(level='DEBUG', criticality='P4', message='institution api response',
                   context={'dependency_name': 'werkzeug_response', 'operation': 'make_response',
                            'duration_ms': 0, 'result': 'ok' if status < 400 else 'error',
@@ -73,10 +74,12 @@ class JailMasterApiController(http.Controller):
             headers=[('Content-Type', 'application/json')], status=status,
         )
 
-    def _err(self, message, status=400):
+    def _err(self, message: str, status: int = 400) -> Any:
+        """JSON error response with success=False."""
         return self._json({'success': False, 'message': message}, status)
 
-    def _admin(self):
+    def _admin(self) -> Tuple[Optional[int], Optional[Any]]:
+        """(user id, None) for an admin caller, else (None, the error response to return)."""
         uid = request.session.uid
         if not uid:
             return None, self._err('Authentication required', 401)
@@ -96,7 +99,7 @@ class JailMasterApiController(http.Controller):
     # ── one institution, with everything linked to it ─────────────────────────
 
     @staticmethod
-    def _posted_at(sub, district, central, jail_id):
+    def _posted_at(sub: str, district: str, central: str, jail_id: int) -> List[Any]:
         """
         Domain for "this record is at exactly this institution" (used for requests and transfers).
 
@@ -110,12 +113,12 @@ class JailMasterApiController(http.Controller):
                 '&', (sub, '=', False), (district, '=', jail_id),
                 '&', '&', (sub, '=', False), (district, '=', False), (central, '=', jail_id)]
 
-    def _vacancy_of(self, jail) -> Optional[Dict[str, int]]:
+    def _vacancy_of(self, jail: Any) -> Optional[Dict[str, int]]:
         """The Vacancy page's figures for one institution (sum of its per-role rows)."""
         return _vacancy_of(jail)
 
     @staticmethod
-    def _staff_limit(kw) -> int:
+    def _staff_limit(kw: Dict[str, Any]) -> int:
         """Requested ?staff_limit, clamped to 1..200 (default 50 when missing or not a number)."""
         try:
             return max(1, min(200, int(kw.get('staff_limit', 50))))
@@ -130,7 +133,7 @@ class JailMasterApiController(http.Controller):
             return 50
 
     @staticmethod
-    def _staff_of(Employee, jail, kw, limit):
+    def _staff_of(Employee: Any, jail: Any, kw: Dict[str, Any], limit: int) -> Tuple[List[Any], Any, Dict[str, int]]:
         """(posted-here domain, the listed officers, headcount by designation) for one institution."""
         # The very same "posted at this institution" rule the Employees list uses for its jail
         # filter (most specific link wins, and the original text posting stands in for an officer
@@ -147,7 +150,7 @@ class JailMasterApiController(http.Controller):
         return posted, staff, by_designation
 
     @staticmethod
-    def _fmt_request(r) -> dict:
+    def _fmt_request(r: Any) -> Dict[str, Any]:
         """One transfer request as the drawer lists it."""
         return {
             'id': r.id, 'state': r.state, 'transfer_type': r.transfer_type,
@@ -158,8 +161,35 @@ class JailMasterApiController(http.Controller):
             'to': (r.requested_sub_jail or r.requested_district_jail or r.requested_central_prison).name or '',
         }
 
+    @staticmethod
+    def _institution_of(jail: Any) -> Dict[str, Any]:
+        """The institution itself: identity, closure state, parent and the jails under it."""
+        return {
+            'id': jail.id, 'name': jail.name, 'jail_type': jail.jail_type,
+            'hierarchy_type': jail.hierarchy_type, 'active': jail.active,
+            'is_closed': bool(jail.is_closed), 'closed_remarks': jail.closed_remarks or '',
+            'parent': {'id': jail.parent_id.id, 'name': jail.parent_id.name} if jail.parent_id else None,
+            'children': [{'id': c.id, 'name': c.name, 'jail_type': c.jail_type, 'is_closed': bool(c.is_closed)}
+                         for c in jail.child_ids.with_context(active_test=False).filtered('active')],
+        }
+
+    @staticmethod
+    def _staff_block(Employee: Any, posted: List[Any], staff: Any, by_designation: Dict[str, int]) -> Dict[str, Any]:
+        """Headcount, headcount by designation and the listed officers posted at the institution."""
+        return {
+            'total': Employee.search_count(posted),
+            'by_designation': sorted(({'designation': k, 'count': v} for k, v in by_designation.items()),
+                                     key=lambda x: -x['count']),
+            'employees': [{
+                'id': e.id, 'employee_id': e.x_employee_code or '', 'name': e.name or '',
+                'designation': e.x_designation or '',
+                'posting': (e.x_sub_jail_id or e.x_district_jail_id or e.x_central_jail_id).name or '',
+            } for e in staff],
+        }
+
     @http.route('/api/jails/<int:jail_id>/overview', auth='none', type='http', methods=['GET'], csrf=False)
-    def overview(self, jail_id, **kw):
+    def overview(self, jail_id: int, **kw: Any) -> Any:
+        """GET /api/jails/<id>/overview: one institution with staff, vacancy, requests and transfers."""
         uid, err = self._admin()
         if err:
             return err
@@ -192,24 +222,8 @@ class JailMasterApiController(http.Controller):
                            'error_class': '', 'attempt': 1, 'trace_id': ''})
         return self._json({
             'success': True,
-            'institution': {
-                'id': jail.id, 'name': jail.name, 'jail_type': jail.jail_type,
-                'hierarchy_type': jail.hierarchy_type, 'active': jail.active,
-                'is_closed': bool(jail.is_closed), 'closed_remarks': jail.closed_remarks or '',
-                'parent': {'id': jail.parent_id.id, 'name': jail.parent_id.name} if jail.parent_id else None,
-                'children': [{'id': c.id, 'name': c.name, 'jail_type': c.jail_type, 'is_closed': bool(c.is_closed)}
-                             for c in jail.child_ids.with_context(active_test=False).filtered('active')],
-            },
-            'staff': {
-                'total': Employee.search_count(posted),
-                'by_designation': sorted(({'designation': k, 'count': v} for k, v in by_designation.items()),
-                                         key=lambda x: -x['count']),
-                'employees': [{
-                    'id': e.id, 'employee_id': e.x_employee_code or '', 'name': e.name or '',
-                    'designation': e.x_designation or '',
-                    'posting': (e.x_sub_jail_id or e.x_district_jail_id or e.x_central_jail_id).name or '',
-                } for e in staff],
-            },
+            'institution': self._institution_of(jail),
+            'staff': self._staff_block(Employee, posted, staff, by_designation),
             'vacancy': vacancy,
             'requests': {
                 'incoming': [self._fmt_request(r) for r in incoming if r.state == 'pending'],

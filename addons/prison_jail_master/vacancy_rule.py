@@ -45,7 +45,7 @@ def role_row_domain() -> List[Tuple[str, str, Any]]:
     ]
 
 
-def role_row_totals(designation_vacancy) -> Dict[int, Tuple[int, int]]:
+def role_row_totals(designation_vacancy: Any) -> Dict[int, Tuple[int, int]]:
     """
     {prison id: (sanctioned, filled)} summed over the counted per-role rows.
 
