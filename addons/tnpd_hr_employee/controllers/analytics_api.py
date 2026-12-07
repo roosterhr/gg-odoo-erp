@@ -10,6 +10,8 @@ from dateutil.relativedelta import relativedelta
 
 from odoo import http
 from odoo.http import request
+from odoo.addons.prison_jail_master.raven_shim import raven_log
+from odoo.addons.prison_jail_master.vacancy_rule import EFFECTIVE_VACANCY_PARAMS, EFFECTIVE_VACANCY_SQL
 
 _logger = logging.getLogger(__name__)
 
@@ -262,12 +264,11 @@ class AnalyticsAPI(http.Controller):
                 SELECT
                     prison_name AS institution,
                     prison_type,
-                    SUM(vacancy_count) AS vacant,
-                    SUM(sanctioned_strength) AS sanctioned
-                FROM prison_vacancy
-                WHERE active = true
+                    SUM(vacancy) AS vacant,
+                    SUM(sanctioned) AS sanctioned
+                FROM (""" + EFFECTIVE_VACANCY_SQL + """) eff
                 GROUP BY prison_name, prison_type
-                HAVING SUM(vacancy_count) > 0
+                HAVING SUM(vacancy) > 0
                 ORDER BY
                     CASE prison_type
                         WHEN 'central_prison'       THEN 1
@@ -278,7 +279,7 @@ class AnalyticsAPI(http.Controller):
                     END,
                     vacant DESC
                 LIMIT 100
-            """)
+            """, EFFECTIVE_VACANCY_PARAMS)
             rows = cr.fetchall()
 
             TYPE_LABEL = {
@@ -297,11 +298,18 @@ class AnalyticsAPI(http.Controller):
                 for r in rows
             ]
 
-            cr.execute("SELECT SUM(vacancy_count), SUM(sanctioned_strength) FROM prison_vacancy WHERE active = true")
+            cr.execute("""
+                SELECT SUM(vacancy), SUM(sanctioned) FROM (""" + EFFECTIVE_VACANCY_SQL + """) eff
+            """, EFFECTIVE_VACANCY_PARAMS)
             totals = cr.fetchone()
             total_vacant     = int(totals[0] or 0)
             total_sanctioned = int(totals[1] or 0)
 
+            raven_log(level='INFO', criticality='P4', message='vacancy-trend analytics served',
+                      context={'final_status': 200, 'result': 'ok', 'reason_code': 'VACANCY_TREND_OK',
+                               'duration_ms': 0, 'total_sanctioned': total_sanctioned,
+                               'dependency_name': 'postgres', 'operation': 'vacancy_trend_query',
+                               'attempt': 1, 'trace_id': '', 'error_class': ''})
             return self._json({
                 'success': True,
                 'data': data,
@@ -310,6 +318,14 @@ class AnalyticsAPI(http.Controller):
             })
         except Exception as exc:
             _logger.exception('GET /api/analytics/vacancy-trend failed: %s', exc)
+            raven_log(level='ERROR', criticality='P3', message='vacancy-trend analytics failed',
+                      error_code='ANALYTICS_VACANCY_TREND_FAILED',
+                      context={'final_status': 500, 'result': 'error', 'reason_code': 'EXCEPTION',
+                               'duration_ms': 0, 'error_class': type(exc).__name__,
+                               'dependency_name': 'postgres', 'operation': 'vacancy_trend_query',
+                               'attempt': 1, 'trace_id': '', 'triggering_error': type(exc).__name__,
+                               'max_attempts': 1, 'backoff_ms': 0, 'recovery_selected': 'error_response_500',
+                               'fallback_target': 'none', 'exit_condition': 'failed'})
             return self._json({'success': False, 'message': str(exc)}, status=500)
 
     # ── GET /api/analytics/transfer-activity-by-district ─────────────────────

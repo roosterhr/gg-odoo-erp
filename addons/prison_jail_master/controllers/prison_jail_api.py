@@ -31,6 +31,8 @@ import os
 
 from odoo import http
 from odoo.http import request
+from ..raven_shim import raven_log
+from ..vacancy_rule import role_row_domain, role_row_totals
 
 _logger = logging.getLogger(__name__)
 
@@ -521,13 +523,8 @@ class PrisonJailApiController(http.Controller):
             # prison.designation.vacancy — role-level aggregated per prison (secondary source).
             # Filter to general/women only (exclude general_mirror display rows) so the
             # dropdown badge matches the dashboard stat cards, which use the same filter.
-            canonical_ids = [1, 2, 3, 4, 5, 6]  # keep in sync with vacancy_api._CANONICAL_IDS
             dv_map = {}
-            for d in Desig.search([
-                ('role_id', 'in', canonical_ids),
-                ('role_id.active', '=', True),
-                ('hierarchy_type', 'in', ['general', 'women']),
-            ]):
+            for d in Desig.search(role_row_domain()):
                 pid = d.prison_id.id
                 if pid not in dv_map:
                     dv_map[pid] = {'sanctioned_strength': 0, 'occupied_count': 0, 'vacancy_count': 0}
@@ -942,6 +939,9 @@ class PrisonJailApiController(http.Controller):
             Vacancy = request.env['prison.vacancy'].sudo()
 
             vacancy_map = {v.prison_id.id: v for v in Vacancy.search([('active', '=', True)])}
+            # Same figures as the Vacancy page: sum of the per-role rows; the prison-level
+            # row is used only for a prison without any (it can drift from them).
+            role_rows = role_row_totals(request.env['prison.designation.vacancy'].sudo())
 
             domain = [('active', '=', True)]
             q  = (kwargs.get('q') or '').strip()
@@ -968,6 +968,10 @@ class PrisonJailApiController(http.Controller):
 
             for j in jails:
                 v = vacancy_map.get(j.id)
+                if j.id in role_rows:
+                    sanc, filled = role_rows[j.id]
+                else:
+                    sanc, filled = (v.sanctioned_strength, v.occupied_count) if v else (0, 0)
                 writer.writerow([
                     j.code or '',
                     j.name,
@@ -976,15 +980,18 @@ class PrisonJailApiController(http.Controller):
                     j.hierarchy_type.title() if j.hierarchy_type else '',
                     j.parent_id.name if j.parent_id else '',
                     j.district or '',
-                    v.sanctioned_strength if v else 0,
-                    v.occupied_count      if v else 0,
-                    v.vacancy_count       if v else 0,
+                    sanc, filled, sanc - filled,
                     'Yes' if j.is_closed else 'No',
                     j.closed_remarks or '',
                     'Active' if j.active else 'Inactive',
                 ])
 
             csv_bytes = output.getvalue().encode('utf-8-sig')
+            raven_log(level='INFO', criticality='P4', message='jail hierarchy CSV exported',
+                      context={'final_status': 200, 'result': 'ok', 'reason_code': 'EXPORT_OK', 'duration_ms': 0,
+                               'bytes': len(csv_bytes),
+                               'dependency_name': 'postgres', 'operation': 'export_hierarchy_query',
+                               'attempt': 1, 'trace_id': '', 'error_class': ''})
             return request.make_response(
                 csv_bytes,
                 headers=[
@@ -995,6 +1002,14 @@ class PrisonJailApiController(http.Controller):
 
         except Exception as exc:
             _logger.exception('GET /api/jails/export failed: %s', exc)
+            raven_log(level='ERROR', criticality='P3', message='jail hierarchy export failed',
+                      error_code='JAIL_EXPORT_FAILED',
+                      context={'final_status': 500, 'result': 'error', 'reason_code': 'EXCEPTION',
+                               'duration_ms': 0, 'error_class': type(exc).__name__,
+                               'dependency_name': 'postgres', 'operation': 'export_hierarchy_query',
+                               'attempt': 1, 'trace_id': '', 'triggering_error': type(exc).__name__,
+                               'max_attempts': 1, 'backoff_ms': 0, 'recovery_selected': 'error_response',
+                               'fallback_target': 'none', 'exit_condition': 'failed'})
 
     # ── Seed endpoint (one-time data import) ──────────────────────────────────
 
