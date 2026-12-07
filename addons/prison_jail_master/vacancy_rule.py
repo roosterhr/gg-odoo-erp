@@ -10,7 +10,7 @@ Every screen that shows or exports vacancy figures reads them through this modul
 changed in one place.
 """
 
-from typing import Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
 CANONICAL_ROLE_IDS: Tuple[int, ...] = (1, 2, 3, 4, 5, 6)
 COUNTED_HIERARCHY_TYPES: Tuple[str, ...] = ('general', 'women')
@@ -36,7 +36,7 @@ EFFECTIVE_VACANCY_SQL = """
 """
 
 
-def role_row_domain() -> list:
+def role_row_domain() -> List[Tuple[str, str, Any]]:
     """Search domain for the per-role rows that count towards an institution's figures."""
     return [
         ('role_id', 'in', list(CANONICAL_ROLE_IDS)),

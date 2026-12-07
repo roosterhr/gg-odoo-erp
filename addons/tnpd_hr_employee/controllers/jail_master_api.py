@@ -114,6 +114,50 @@ class JailMasterApiController(http.Controller):
         """The Vacancy page's figures for one institution (sum of its per-role rows)."""
         return _vacancy_of(jail)
 
+    @staticmethod
+    def _staff_limit(kw) -> int:
+        """Requested ?staff_limit, clamped to 1..200 (default 50 when missing or not a number)."""
+        try:
+            return max(1, min(200, int(kw.get('staff_limit', 50))))
+        except (TypeError, ValueError):
+            raven_log(level='WARN', criticality='P4', message='institution overview: bad staff_limit, default used',
+                      error_code='JAIL_BAD_STAFF_LIMIT',
+                      context={'triggering_error': 'ValueError', 'attempt': 1, 'max_attempts': 1, 'backoff_ms': 0,
+                               'recovery_selected': 'default_limit', 'fallback_target': 50,
+                               'exit_condition': 'default_applied', 'result': 'recovered',
+                               'dependency_name': 'request_params', 'operation': 'parse_staff_limit',
+                               'error_class': 'ValueError', 'trace_id': ''})
+            return 50
+
+    @staticmethod
+    def _staff_of(Employee, jail, kw, limit):
+        """(posted-here domain, the listed officers, headcount by designation) for one institution."""
+        # The very same "posted at this institution" rule the Employees list uses for its jail
+        # filter (most specific link wins, and the original text posting stands in for an officer
+        # with no link yet), so this drawer and that list always show the same people.
+        posted = EmployeeAPI()._build_filter_domain({'jail_id': str(jail.id)})
+        staff_domain = list(posted)
+        if kw.get('q'):
+            staff_domain += ['|', ('name', 'ilike', kw['q']), ('x_employee_code', 'ilike', kw['q'])]
+        staff = Employee.search(staff_domain, limit=limit, order='name')
+        by_designation = {}
+        for emp in Employee.search(posted):
+            key = emp.x_designation or 'Unassigned'
+            by_designation[key] = by_designation.get(key, 0) + 1
+        return posted, staff, by_designation
+
+    @staticmethod
+    def _fmt_request(r) -> dict:
+        """One transfer request as the drawer lists it."""
+        return {
+            'id': r.id, 'state': r.state, 'transfer_type': r.transfer_type,
+            'score': r.reason_score,
+            'employee': {'id': r.employee_id.id, 'employee_id': r.employee_id.x_employee_code or '',
+                         'name': r.employee_id.name or '', 'designation': r.employee_id.x_designation or ''},
+            'from': (r.current_sub_jail or r.current_district_jail or r.current_central_prison).name or '',
+            'to': (r.requested_sub_jail or r.requested_district_jail or r.requested_central_prison).name or '',
+        }
+
     @http.route('/api/jails/<int:jail_id>/overview', auth='none', type='http', methods=['GET'], csrf=False)
     def overview(self, jail_id, **kw):
         uid, err = self._admin()
@@ -128,31 +172,10 @@ class JailMasterApiController(http.Controller):
                                'dependency_name': 'postgres', 'operation': 'jail_lookup',
                                'error_class': '', 'attempt': 1, 'trace_id': ''})
             return self._err('Institution not found', 404)
-        try:
-            limit = max(1, min(200, int(kw.get('staff_limit', 50))))
-        except (TypeError, ValueError):
-            raven_log(level='WARN', criticality='P4', message='institution overview: bad staff_limit, default used',
-                      error_code='JAIL_BAD_STAFF_LIMIT',
-                      context={'triggering_error': 'ValueError', 'attempt': 1, 'max_attempts': 1, 'backoff_ms': 0,
-                               'recovery_selected': 'default_limit', 'fallback_target': 50,
-                               'exit_condition': 'default_applied', 'result': 'recovered',
-                               'dependency_name': 'request_params', 'operation': 'parse_staff_limit',
-                               'error_class': 'ValueError', 'trace_id': ''})
-            limit = 50
+        limit = self._staff_limit(kw)
 
         Employee = scoped(request.env, 'hr.employee')
-        # The very same "posted at this institution" rule the Employees list uses for its jail
-        # filter (most specific link wins, and the original text posting stands in for an officer
-        # with no link yet), so this drawer and that list always show the same people.
-        posted = EmployeeAPI()._build_filter_domain({'jail_id': str(jail.id)})
-        staff_domain = list(posted)
-        if kw.get('q'):
-            staff_domain += ['|', ('name', 'ilike', kw['q']), ('x_employee_code', 'ilike', kw['q'])]
-        staff = Employee.search(staff_domain, limit=limit, order='name')
-        by_designation = {}
-        for emp in Employee.search(posted):
-            key = emp.x_designation or 'Unassigned'
-            by_designation[key] = by_designation.get(key, 0) + 1
+        posted, staff, by_designation = self._staff_of(Employee, jail, kw, limit)
 
         vacancy = self._vacancy_of(jail)
 
@@ -161,16 +184,6 @@ class JailMasterApiController(http.Controller):
             prefix + 'sub_jail', prefix + 'district_jail', prefix + 'central_prison', jail.id)
         incoming = Request.search(places('requested_') + [('state', 'in', ('pending', 'approved'))], order='id desc', limit=30)
         outgoing = Request.search(places('current_') + [('state', 'in', ('pending', 'approved'))], order='id desc', limit=30)
-
-        def fmt(r):
-            return {
-                'id': r.id, 'state': r.state, 'transfer_type': r.transfer_type,
-                'score': r.reason_score,
-                'employee': {'id': r.employee_id.id, 'employee_id': r.employee_id.x_employee_code or '',
-                             'name': r.employee_id.name or '', 'designation': r.employee_id.x_designation or ''},
-                'from': (r.current_sub_jail or r.current_district_jail or r.current_central_prison).name or '',
-                'to': (r.requested_sub_jail or r.requested_district_jail or r.requested_central_prison).name or '',
-            }
 
         raven_log(level='INFO', criticality='P4', message='institution overview served',
                   context={'final_status': 200, 'result': 'ok', 'reason_code': 'OVERVIEW_OK', 'duration_ms': 0,
@@ -199,11 +212,11 @@ class JailMasterApiController(http.Controller):
             },
             'vacancy': vacancy,
             'requests': {
-                'incoming': [fmt(r) for r in incoming if r.state == 'pending'],
-                'outgoing': [fmt(r) for r in outgoing if r.state == 'pending'],
+                'incoming': [self._fmt_request(r) for r in incoming if r.state == 'pending'],
+                'outgoing': [self._fmt_request(r) for r in outgoing if r.state == 'pending'],
             },
             'transfers': {
-                'incoming': [fmt(r) for r in incoming if r.state == 'approved'],
-                'outgoing': [fmt(r) for r in outgoing if r.state == 'approved'],
+                'incoming': [self._fmt_request(r) for r in incoming if r.state == 'approved'],
+                'outgoing': [self._fmt_request(r) for r in outgoing if r.state == 'approved'],
             },
         })

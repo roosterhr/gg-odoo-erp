@@ -44,6 +44,7 @@ import logging
 
 from odoo import http
 from odoo.http import request
+from odoo.addons.prison_jail_master.vacancy_rule import CANONICAL_ROLE_IDS, COUNTED_HIERARCHY_TYPES
 
 _logger = logging.getLogger(__name__)
 
@@ -53,12 +54,9 @@ _CANONICAL_ROLE_NAMES = [
     'Chief Head Warder', 'Grade I Warder', 'Grade II Warder',
 ]
 
-# Stable IDs for the 6 canonical executive roles — verified against seed data.
-# If these ever change, update here and re-verify against the prison_role table.
-_CANONICAL_IDS = (1, 2, 3, 4, 5, 6)
-
-# Hierarchy types that count toward dashboard totals (excludes general_mirror).
-_COUNTED_HIERARCHY_TYPES = ('general', 'women')
+# The canonical role ids and counted hierarchy types live in one place: prison_jail_master.vacancy_rule.
+_CANONICAL_IDS = CANONICAL_ROLE_IDS
+_COUNTED_HIERARCHY_TYPES = COUNTED_HIERARCHY_TYPES
 
 
 def _clear_canonical_roles(env):
