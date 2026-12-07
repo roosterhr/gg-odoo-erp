@@ -389,6 +389,60 @@ class TestClosedJailsAndOverview(HttpCase):
         vacancy = self._get('/api/jails/%s/overview' % jail.id).json()['vacancy']
         self.assertEqual(vacancy['sanctioned'], 99)
 
+    def _drift(self, jail, role_rows):
+        """
+        Give the jail a prison-level row that has drifted (99 sanctioned, 90 filled) and the
+        per-role rows [(role id, sanctioned, filled)]; the rows are the truth.
+        """
+        Detail = self.env['prison.designation.vacancy']
+        header = self.env['prison.vacancy'].search([('prison_id', '=', jail.id)], limit=1)
+        vals = {'prison_name': jail.name, 'prison_type': jail.jail_type, 'sanctioned_strength': 99,
+                'occupied_count': 90, 'vacancy_count': 9, 'active': True}
+        if header:
+            header.write(vals)
+        else:
+            self.env['prison.vacancy'].create(dict(vals, prison_id=jail.id))
+        Detail.search([('prison_id', '=', jail.id)]).unlink()
+        for role_id, sanctioned, filled in role_rows:
+            Detail.create({'prison_id': jail.id, 'role_id': role_id,
+                           'sanctioned_strength': sanctioned, 'filled_strength': filled})
+
+    def test_the_vacancy_trend_counts_the_role_rows_and_falls_back_to_the_prison_row(self):
+        jail = self.fx.src_sub
+        self._drift(jail, [(1, 4, 3), (5, 6, 6)])
+        data = self._get('/api/analytics/vacancy-trend').json()
+        entry = next(e for e in data['data'] if e['institution'] == jail.name)
+        self.assertEqual((entry['sanctioned'], entry['vacant']), (10, 1))
+        # without role rows the prison-level figures stand in
+        self._drift(jail, [])
+        data = self._get('/api/analytics/vacancy-trend').json()
+        entry = next(e for e in data['data'] if e['institution'] == jail.name)
+        self.assertEqual((entry['sanctioned'], entry['vacant']), (99, 9))
+
+    def test_the_vacancy_trend_totals_move_with_the_role_rows(self):
+        jail = self.fx.src_sub
+        self._drift(jail, [(1, 4, 3)])
+        before = self._get('/api/analytics/vacancy-trend').json()
+        self._drift(jail, [(1, 4, 3), (2, 6, 1)])  # five more vacancies, six more posts
+        after = self._get('/api/analytics/vacancy-trend').json()
+        self.assertEqual(after['total_sanctioned'] - before['total_sanctioned'], 6)
+        self.assertEqual(after['total_vacant'] - before['total_vacant'], 5)
+
+    def test_the_jail_export_counts_the_role_rows_and_falls_back_to_the_prison_row(self):
+        import csv
+        import io
+
+        def figures(jail):
+            body = self._get('/api/jails/export').content.decode('utf-8-sig')
+            row = next(r for r in csv.reader(io.StringIO(body)) if len(r) > 9 and r[1] == jail.name)
+            return tuple(int(c) for c in row[7:10])  # sanctioned, filled, vacancy
+
+        jail = self.fx.src_sub
+        self._drift(jail, [(1, 4, 3), (5, 6, 6)])
+        self.assertEqual(figures(jail), (10, 9, 1))
+        self._drift(jail, [])
+        self.assertEqual(figures(jail), (99, 90, 9))
+
     def test_requests_of_a_sub_jail_officer_do_not_show_on_the_prison(self):
         request = self.env['transfer.approval.request'].create({
             'employee_id': self.fx.officers[1].id, 'transfer_type': 'request',

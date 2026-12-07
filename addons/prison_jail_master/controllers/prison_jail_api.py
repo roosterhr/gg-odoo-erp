@@ -32,6 +32,7 @@ import os
 from odoo import http
 from odoo.http import request
 from ..raven_shim import raven_log
+from ..vacancy_rule import role_row_domain, role_row_totals
 
 _logger = logging.getLogger(__name__)
 
@@ -522,13 +523,8 @@ class PrisonJailApiController(http.Controller):
             # prison.designation.vacancy — role-level aggregated per prison (secondary source).
             # Filter to general/women only (exclude general_mirror display rows) so the
             # dropdown badge matches the dashboard stat cards, which use the same filter.
-            canonical_ids = [1, 2, 3, 4, 5, 6]  # keep in sync with vacancy_api._CANONICAL_IDS
             dv_map = {}
-            for d in Desig.search([
-                ('role_id', 'in', canonical_ids),
-                ('role_id.active', '=', True),
-                ('hierarchy_type', 'in', ['general', 'women']),
-            ]):
+            for d in Desig.search(role_row_domain()):
                 pid = d.prison_id.id
                 if pid not in dv_map:
                     dv_map[pid] = {'sanctioned_strength': 0, 'occupied_count': 0, 'vacancy_count': 0}
@@ -945,14 +941,7 @@ class PrisonJailApiController(http.Controller):
             vacancy_map = {v.prison_id.id: v for v in Vacancy.search([('active', '=', True)])}
             # Same figures as the Vacancy page: sum of the per-role rows; the prison-level
             # row is used only for a prison without any (it can drift from them).
-            role_rows = {}
-            for d in request.env['prison.designation.vacancy'].sudo().search([
-                    ('role_id', 'in', [1, 2, 3, 4, 5, 6]),  # keep in sync with vacancy_api
-                    ('role_id.active', '=', True),
-                    ('hierarchy_type', 'in', ['general', 'women'])]):
-                t = role_rows.setdefault(d.prison_id.id, [0, 0])
-                t[0] += d.sanctioned_strength
-                t[1] += d.filled_strength
+            role_rows = role_row_totals(request.env['prison.designation.vacancy'].sudo())
 
             domain = [('active', '=', True)]
             q  = (kwargs.get('q') or '').strip()

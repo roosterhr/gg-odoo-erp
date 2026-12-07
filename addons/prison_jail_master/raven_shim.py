@@ -9,6 +9,7 @@ Defaults for service / env / principal / project are filled in so call sites pas
 
 import logging
 from os import getenv
+from typing import Any, Optional
 
 _logger = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ SERVICE = 'tnpd-prison-be'
 PROJECT = 'gg-odoo-erp'
 
 
-def raven_log(**kwargs):
+def raven_log(**kwargs: Any) -> Optional[Any]:
     """Emit a Raven record (keyword arguments only); never raises."""
     if _emit is None:
         return None

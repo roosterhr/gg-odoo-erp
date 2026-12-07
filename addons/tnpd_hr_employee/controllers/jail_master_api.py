@@ -15,32 +15,29 @@ GET /api/jails/<id>/overview
 
 import json
 import logging
+from typing import Dict, Optional
 
 from odoo import SUPERUSER_ID, http
 from odoo.api import Environment
 from odoo.http import request
 
 from odoo.addons.prison_jail_master.raven_shim import raven_log
+from odoo.addons.prison_jail_master.vacancy_rule import role_row_domain
 from ..scope import scoped
-from odoo.addons.tnpd_prison_vacancy.controllers.vacancy_api import _CANONICAL_IDS
 from .employee_api import EmployeeAPI
 
 _logger = logging.getLogger(__name__)
 
 
-def _vacancy_of(jail):
+def _vacancy_of(jail) -> Optional[Dict[str, int]]:
     """
-    One institution's sanctioned / filled / vacancy, counted the way the Vacancy page counts it:
-    the sum of its per-role rows (six canonical roles). The prison-level header row can drift
-    from those rows, so it is used only when the institution has no per-role rows at all.
+    One institution's sanctioned / filled / vacancy, counted the way the Vacancy page counts it
+    (see prison_jail_master.vacancy_rule): the sum of its per-role rows, with the prison-level
+    header row used only when the institution has no per-role rows at all.
     """
     root = Environment(request.cr, SUPERUSER_ID, {})
-    rows = root['prison.designation.vacancy'].search([
-        ('prison_id', '=', jail.id),
-        ('role_id', 'in', list(_CANONICAL_IDS)),
-        ('role_id.active', '=', True),
-        ('hierarchy_type', 'in', ['general', 'women']),
-    ])
+    rows = root['prison.designation.vacancy'].search(
+        [('prison_id', '=', jail.id)] + role_row_domain())
     if rows:
         s = sum(rows.mapped('sanctioned_strength'))
         f = sum(rows.mapped('filled_strength'))
@@ -113,7 +110,7 @@ class JailMasterApiController(http.Controller):
                 '&', (sub, '=', False), (district, '=', jail_id),
                 '&', '&', (sub, '=', False), (district, '=', False), (central, '=', jail_id)]
 
-    def _vacancy_of(self, jail):
+    def _vacancy_of(self, jail) -> Optional[Dict[str, int]]:
         """The Vacancy page's figures for one institution (sum of its per-role rows)."""
         return _vacancy_of(jail)
 

@@ -1,14 +1,16 @@
 # Raven logging emitter (repo root). Application code reaches raven_log through the wrapper below.
 import logging
 from os import getenv
+from typing import Any, Optional
 
 from raven_logger import S3Emitter, raven_log
 
 logger = logging.getLogger(__name__)
-_emitter = None
+_emitter: Optional[S3Emitter] = None
 
 
-def _get_emitter():
+def _get_emitter() -> S3Emitter:
+    """The S3 emitter, built on first use from the environment."""
     # Lazy: constructing the emitter at import time would crash wherever the variables are unset.
     global _emitter
     if _emitter is None:
@@ -21,7 +23,7 @@ def _get_emitter():
     return _emitter
 
 
-def log(*args, **kwargs):
+def log(*args: Any, **kwargs: Any) -> Optional[Any]:
     """Emit one record; logging never fails a request."""
     try:
         target = kwargs.pop("_emit", None) or _get_emitter()

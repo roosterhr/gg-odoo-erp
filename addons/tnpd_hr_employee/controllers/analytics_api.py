@@ -11,6 +11,7 @@ from dateutil.relativedelta import relativedelta
 from odoo import http
 from odoo.http import request
 from odoo.addons.prison_jail_master.raven_shim import raven_log
+from odoo.addons.prison_jail_master.vacancy_rule import EFFECTIVE_VACANCY_PARAMS, EFFECTIVE_VACANCY_SQL
 
 _logger = logging.getLogger(__name__)
 
@@ -265,19 +266,7 @@ class AnalyticsAPI(http.Controller):
                     prison_type,
                     SUM(vacancy) AS vacant,
                     SUM(sanctioned) AS sanctioned
-                FROM (SELECT pv.prison_name, pv.prison_type,
-                             COALESCE(d.s, pv.sanctioned_strength) AS sanctioned,
-                             COALESCE(d.s, pv.sanctioned_strength)
-                               - COALESCE(d.f, pv.occupied_count) AS vacancy
-                        FROM prison_vacancy pv
-                        LEFT JOIN (SELECT dv.prison_id, SUM(dv.sanctioned_strength) AS s,
-                                          SUM(dv.filled_strength) AS f
-                                     FROM prison_designation_vacancy dv
-                                     JOIN prison_role r ON r.id = dv.role_id AND r.active
-                                    WHERE dv.role_id IN (1, 2, 3, 4, 5, 6)
-                                      AND dv.hierarchy_type IN ('general', 'women')
-                                    GROUP BY dv.prison_id) d ON d.prison_id = pv.prison_id
-                       WHERE pv.active = true) eff
+                FROM (""" + EFFECTIVE_VACANCY_SQL + """) eff
                 GROUP BY prison_name, prison_type
                 HAVING SUM(vacancy) > 0
                 ORDER BY
@@ -290,7 +279,7 @@ class AnalyticsAPI(http.Controller):
                     END,
                     vacant DESC
                 LIMIT 100
-            """)
+            """, EFFECTIVE_VACANCY_PARAMS)
             rows = cr.fetchall()
 
             TYPE_LABEL = {
@@ -310,20 +299,8 @@ class AnalyticsAPI(http.Controller):
             ]
 
             cr.execute("""
-                SELECT SUM(vacancy), SUM(sanctioned) FROM (
-                    SELECT COALESCE(d.s, pv.sanctioned_strength) AS sanctioned,
-                           COALESCE(d.s, pv.sanctioned_strength)
-                             - COALESCE(d.f, pv.occupied_count) AS vacancy
-                      FROM prison_vacancy pv
-                      LEFT JOIN (SELECT dv.prison_id, SUM(dv.sanctioned_strength) AS s,
-                                        SUM(dv.filled_strength) AS f
-                                   FROM prison_designation_vacancy dv
-                                   JOIN prison_role r ON r.id = dv.role_id AND r.active
-                                  WHERE dv.role_id IN (1, 2, 3, 4, 5, 6)
-                                    AND dv.hierarchy_type IN ('general', 'women')
-                                  GROUP BY dv.prison_id) d ON d.prison_id = pv.prison_id
-                     WHERE pv.active = true) eff
-            """)
+                SELECT SUM(vacancy), SUM(sanctioned) FROM (""" + EFFECTIVE_VACANCY_SQL + """) eff
+            """, EFFECTIVE_VACANCY_PARAMS)
             totals = cr.fetchone()
             total_vacant     = int(totals[0] or 0)
             total_sanctioned = int(totals[1] or 0)
