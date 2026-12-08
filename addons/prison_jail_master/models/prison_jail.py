@@ -118,6 +118,13 @@ class PrisonJail(models.Model):
     )
     closed_remarks = fields.Text(string='Closed Remarks')
 
+    in_vacancy_statement = fields.Boolean(
+        string='In Vacancy Statement',
+        default=False,
+        help='An archived institution that the vacancy statement still lists. '
+             'It stays out of the prison lists but its figures count in the Vacancy totals.',
+    )
+
     # ── Location ──────────────────────────────────────────────────────────────
 
     district = fields.Char(string='District', index=True)
