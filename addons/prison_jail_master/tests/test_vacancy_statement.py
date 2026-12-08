@@ -112,5 +112,52 @@ class TestTopup(unittest.TestCase):
         self.assertEqual((filled, rows), ([], []))
 
 
+_RESTORE_PATH = pathlib.Path(__file__).resolve().parents[1] / 'migrations' / '19.0.2.9.0' / 'post-migrate.py'
+_restore_spec = importlib.util.spec_from_file_location('restore_migration', _RESTORE_PATH)
+restore = importlib.util.module_from_spec(_restore_spec)
+_restore_spec.loader.exec_module(restore)
+
+
+class ArchiveCursor(FakeCursor):
+    """FakeCursor that also answers the archived-jail lookup and the un-archive updates."""
+
+    def execute(self, sql, params=None):
+        sql = ' '.join(sql.split())
+        if sql.startswith('SELECT id FROM prison_jail WHERE name = %s AND NOT active'):
+            self._out = [(j['id'],) for j in self.jails if j['name'] == params[0] and not j['active']]
+        elif sql.startswith('UPDATE prison_jail SET active'):
+            next(j for j in self.jails if j['id'] == params[0])['active'] = True
+        elif sql.startswith('UPDATE prison_vacancy'):
+            pass
+        else:
+            super().execute(sql, params)
+
+
+class TestRestoreArchived(unittest.TestCase):
+
+    def _run(self, jails, rows, statement):
+        cr = ArchiveCursor(jails, rows, {'Jailer': 1})
+        return restore.reactivate(cr, topup, statement), jails
+
+    def test_archived_statement_institution_is_brought_back(self):
+        jails = [{'id': 7, 'name': 'Female Jail, Perurani', 'type': 'sub_jail', 'active': False}]
+        statement = {('Female Jail, Perurani', 'sub_jail'): [('Jailer', 1, 1)]}
+        restored, jails = self._run(jails, [(7, 'Jailer')], statement)
+        self.assertEqual((restored, jails[0]['active']), (['Female Jail, Perurani'], True))
+
+    def test_archived_duplicate_of_an_active_prison_stays_archived(self):
+        jails = [{'id': 1, 'name': 'Manapparai', 'type': 'sub_jail', 'active': True},
+                 {'id': 2, 'name': 'Manapparai', 'type': 'sub_jail', 'active': False}]
+        statement = {('Manapparai', 'sub_jail'): [('Jailer', 1, 1)]}
+        restored, jails = self._run(jails, [(2, 'Jailer')], statement)
+        self.assertEqual((restored, jails[1]['active']), ([], False))
+
+    def test_archived_jail_without_rows_stays_archived(self):
+        jails = [{'id': 7, 'name': 'SICA, Tiruchirappalli', 'type': 'special_sub_jail', 'active': False}]
+        statement = {('SICA, Tiruchirappalli', 'special_sub_jail'): [('Jailer', 1, 1)]}
+        restored, jails = self._run(jails, [], statement)
+        self.assertEqual((restored, jails[0]['active']), ([], False))
+
+
 if __name__ == '__main__':
     unittest.main()
