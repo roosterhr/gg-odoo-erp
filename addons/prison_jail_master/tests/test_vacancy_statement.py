@@ -25,10 +25,91 @@ class TestVacancyStatement(unittest.TestCase):
         self.assertEqual(sum(r[2] for r in rows), 3856)
 
     def test_names_ignore_prefix_and_closed_suffix(self):
-        self.assertEqual(topup.normalise('S.J. Keeranur (Closed)'), 'keeranur')
-        self.assertEqual(topup.normalise('D.J. Attur'), 'attur')
+        self.assertEqual(topup.normalise('S.J. Keeranur (Closed)'), 'keranur')
+        self.assertEqual(topup.normalise('D.J. Attur'), 'atur')
         self.assertEqual(topup.normalise('Kodaikanal (Temporary Closed)'), 'kodaikanal')
-        self.assertEqual(topup.normalise('Nilakottai'), 'nilakottai')
+        self.assertEqual(topup.normalise('Nilakottai'), 'nilakotai')
+
+    def test_spelling_variants_meet(self):
+        self.assertEqual(topup.normalise('Manaparai'), topup.normalise('Manapparai (Closed)'))
+        self.assertEqual(topup.normalise('Madurantagam'), topup.normalise('Maduranthagam'))
+        self.assertNotEqual(topup.normalise('Dharapuram'), topup.normalise('Dharmapuri'))
+
+    def test_distinct_prisons_that_fold_together_are_flagged(self):
+        clashes = topup.fold_clashes(topup.load_statement())
+        self.assertEqual({k[0] for k in clashes}, {topup.normalise('Chennai - I'), topup.normalise('Tirupathur')})
+        self.assertTrue({'sub_jail', 'central_jail'} >= {k[1] for k in clashes})
+
+
+class FakeCursor:
+    """Just enough of a cursor for the top-up queries, backed by lists."""
+
+    def __init__(self, jails, rows, roles):
+        self.jails, self.rows, self.roles, self._out = jails, rows, roles, []
+
+    def execute(self, sql, params=None):
+        sql = ' '.join(sql.split())
+        if sql.startswith('SELECT id FROM prison_jail WHERE name'):
+            self._out = [(j['id'],) for j in self.jails
+                         if j['name'] == params[0] and j['type'] == params[1] and j['active']]
+        elif sql.startswith('SELECT id, name, jail_type FROM prison_jail'):
+            self._out = [(j['id'], j['name'], j['type']) for j in self.jails if j['active']]
+        elif sql.startswith('SELECT 1 FROM prison_designation_vacancy'):
+            self._out = [(1,)] if any(p == params[0] and r != params[1] for p, r in self.rows) else []
+        elif sql.startswith('DELETE FROM prison_designation_vacancy'):
+            self.rows[:] = [(p, r) for p, r in self.rows if not (p == params[0] and r == params[1])]
+        elif sql.startswith('INSERT INTO prison_designation_vacancy'):
+            self.rows.append((params['pid'], params['role']))
+        elif sql.startswith('SELECT name, id FROM prison_role'):
+            self._out = list(self.roles.items())
+
+    def fetchall(self):
+        return self._out
+
+    def fetchone(self):
+        return self._out[0] if self._out else None
+
+
+class TestTopup(unittest.TestCase):
+
+    def _run(self, jails, rows, statement):
+        cr = FakeCursor(jails, rows, {'Jailer': 1, 'Warder': 2})
+        return topup.topup(cr, statement), rows
+
+    def test_placeholder_is_replaced_by_rank_rows(self):
+        jails = [{'id': 1, 'name': 'Thuckalay', 'type': 'sub_jail', 'active': True}]
+        statement = {('Thuckalay', 'sub_jail'): [('Jailer', 1, 1), ('Warder', 5, 4)]}
+        (filled, unresolved), rows = self._run(jails, [(1, 'Total Strength')], statement)
+        self.assertEqual((filled, unresolved), (['Thuckalay'], []))
+        self.assertEqual(sorted(rows), [(1, 'Jailer'), (1, 'Warder')])
+
+    def test_real_rows_are_left_alone(self):
+        jails = [{'id': 1, 'name': 'Thuckalay', 'type': 'sub_jail', 'active': True}]
+        statement = {('Thuckalay', 'sub_jail'): [('Jailer', 1, 1)]}
+        (filled, _), rows = self._run(jails, [(1, 'Warder')], statement)
+        self.assertEqual((filled, rows), ([], [(1, 'Warder')]))
+
+    def test_archived_duplicate_does_not_block_the_match(self):
+        jails = [{'id': 1, 'name': 'Manapparai', 'type': 'sub_jail', 'active': True},
+                 {'id': 2, 'name': 'Manaparai', 'type': 'sub_jail', 'active': False}]
+        statement = {('Manapparai', 'sub_jail'): [('Jailer', 1, 1)]}
+        (filled, _), rows = self._run(jails, [], statement)
+        self.assertEqual((filled, rows), (['Manapparai'], [(1, 'Jailer')]))
+
+    def test_clashing_names_match_exactly_only(self):
+        jails = [{'id': 1, 'name': 'Tirupathur', 'type': 'sub_jail', 'active': True}]
+        statement = {('Tirupathur', 'sub_jail'): [('Jailer', 1, 1)],
+                     ('Tiruppathur', 'sub_jail'): [('Jailer', 2, 2)]}
+        (filled, unresolved), rows = self._run(jails, [], statement)
+        self.assertEqual(filled, ['Tirupathur'])
+        self.assertEqual(unresolved, ['Tiruppathur <sub_jail>'])
+        self.assertEqual(rows, [(1, 'Jailer')])
+
+    def test_unknown_role_is_skipped(self):
+        jails = [{'id': 1, 'name': 'Thuckalay', 'type': 'sub_jail', 'active': True}]
+        statement = {('Thuckalay', 'sub_jail'): [('Superintendent', 1, 1)]}
+        (filled, _), rows = self._run(jails, [], statement)
+        self.assertEqual((filled, rows), ([], []))
 
 
 if __name__ == '__main__':
