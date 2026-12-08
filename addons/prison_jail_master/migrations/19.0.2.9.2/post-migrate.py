@@ -42,6 +42,9 @@ CORRECTIONS = (
     ('Villupuram', 'women_sub_jail', 'Grade I Warder', 2, 1),
 )
 
+# Statement name -> the name the same prison carries on a server where it was renamed.
+_RENAMED = {'S.J. Paramathy': 'Paramathay Vellore'}
+
 _TOPUP = os.path.join(os.path.dirname(__file__), '..', '19.0.2.7.0', 'post-migrate.py')
 
 
@@ -53,6 +56,16 @@ def _load_topup():
     return module
 
 
+def _find_jail(cr, topup, name: str, jail_type: str, exact_only: bool):
+    """The active jail for a statement name; falls back to the renamed spelling in _RENAMED."""
+    jail_id = topup._resolve_jail(cr, name, jail_type, exact_only=exact_only)
+    if jail_id or name not in _RENAMED:
+        return jail_id
+    cr.execute("SELECT id FROM prison_jail WHERE name = %s AND active", [_RENAMED[name]])
+    found = [r[0] for r in cr.fetchall()]
+    return found[0] if len(found) == 1 else None
+
+
 def apply_corrections(cr, topup, statement: dict) -> tuple:
     """Set the new filled figure on every row still at the old one. Returns (changed, not_found).
 
@@ -61,7 +74,7 @@ def apply_corrections(cr, topup, statement: dict) -> tuple:
     clashes = topup.fold_clashes(statement)
     changed, not_found = 0, []
     for name, jail_type, role, old, new in CORRECTIONS:
-        jail_id = topup._resolve_jail(cr, name, jail_type, exact_only=(topup.normalise(name), jail_type) in clashes)
+        jail_id = _find_jail(cr, topup, name, jail_type, (topup.normalise(name), jail_type) in clashes)
         if not jail_id:
             not_found.append('%s <%s>' % (name, jail_type))
             continue
