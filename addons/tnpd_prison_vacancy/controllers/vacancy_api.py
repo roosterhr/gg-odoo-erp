@@ -192,7 +192,8 @@ class VacancyApiController(http.Controller):
         csrf=False,
     )
     def get_dashboard(self, **kwargs):
-        # Stat cards — totals scoped to the 6 canonical roles only
+        # Stat cards — totals scoped to the 6 canonical roles, and to active jails plus the archived
+        # ones the statement still lists (in_vacancy_statement); other archived duplicates are left out.
         request.env.cr.execute("""
             SELECT
                 SUM(dv.sanctioned_strength) AS sanctioned,
@@ -200,6 +201,8 @@ class VacancyApiController(http.Controller):
                 SUM(dv.sanctioned_strength) - SUM(dv.filled_strength) AS vacancy,
                 COUNT(DISTINCT dv.prison_id) AS prison_count
               FROM prison_designation_vacancy dv
+              JOIN prison_jail pj ON pj.id = dv.prison_id AND (pj.active OR pj.in_vacancy_statement)
+              JOIN prison_role r ON r.id = dv.role_id AND r.active
              WHERE dv.role_id IN %s
                AND dv.hierarchy_type IN %s
         """, [_CANONICAL_IDS, _COUNTED_HIERARCHY_TYPES])
@@ -216,7 +219,8 @@ class VacancyApiController(http.Controller):
                        SUM(dv.filled_strength) AS filled,
                        SUM(dv.sanctioned_strength) - SUM(dv.filled_strength) AS vacancy
                   FROM prison_designation_vacancy dv
-                  JOIN prison_role r ON r.id = dv.role_id
+                  JOIN prison_jail pj ON pj.id = dv.prison_id AND (pj.active OR pj.in_vacancy_statement)
+                  JOIN prison_role r ON r.id = dv.role_id AND r.active
                  WHERE dv.role_id IN %s
                    AND dv.hierarchy_type IN %s
             """
