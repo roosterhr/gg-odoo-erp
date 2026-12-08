@@ -135,7 +135,7 @@ class TestFlagArchived(unittest.TestCase):
 
     def _run(self, jails, rows, statement):
         cr = ArchiveCursor(jails, rows, {'Jailer': 1})
-        return restore.reactivate(cr, topup, statement), jails
+        return restore.flag_archived(cr, topup, statement), jails
 
     def test_archived_statement_institution_is_flagged_and_stays_archived(self):
         jails = [{'id': 7, 'name': 'Female Jail, Perurani', 'type': 'sub_jail', 'active': False}]

@@ -30,9 +30,9 @@ def _load_topup():
     return module
 
 
-def reactivate(cr, topup, statement: dict) -> list:
+def flag_archived(cr, topup, statement: dict) -> list:
     """Flag the archived statement institutions that have no active jail. Returns their names."""
-    restored = []
+    flagged = []
     for (name, jail_type), _rows in statement.items():
         clash = (topup.normalise(name), jail_type) in topup.fold_clashes(statement)
         if topup._resolve_jail(cr, name, jail_type, exact_only=clash):
@@ -41,8 +41,8 @@ def reactivate(cr, topup, statement: dict) -> list:
         archived = [r[0] for r in cr.fetchall()]
         if len(archived) == 1 and topup._has_rows(cr, archived[0]):
             cr.execute("UPDATE prison_jail SET in_vacancy_statement = true WHERE id = %s", [archived[0]])
-            restored.append(name)
-    return restored
+            flagged.append(name)
+    return flagged
 
 
 def migrate(cr, version: str) -> None:
@@ -50,6 +50,6 @@ def migrate(cr, version: str) -> None:
     if not version:
         return
     topup = _load_topup()
-    restored = reactivate(cr, topup, topup.load_statement())
+    flagged = flag_archived(cr, topup, topup.load_statement())
     _logger.info('[prison_jail_master] vacancy statement: %d archived institution(s) flagged for the totals: %s',
-                 len(restored), ', '.join(restored) or '-')
+                 len(flagged), ', '.join(flagged) or '-')
