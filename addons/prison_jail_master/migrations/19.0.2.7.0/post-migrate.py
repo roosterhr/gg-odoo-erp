@@ -3,7 +3,7 @@
 #
 # TOP-UP of prison.designation.vacancy from the department's "Jailer to Grade II Warder"
 # statement (designation_rebuild.csv shipped with the 19.0.2.5.0 migration, whose rows sum to
-# 4159 sanctioned / 3856 filled / 303 vacancy).
+# 4159 sanctioned / 3829 filled / 330 vacancy, as on the 21.08.2026 sheet; see 19.0.2.9.2).
 #
 # Why: the 19.0.2.5.0 rebuild resolves each institution by exact name + jail_type and skips the
 # ones it cannot find. On environments where a few institutions are named differently (for example

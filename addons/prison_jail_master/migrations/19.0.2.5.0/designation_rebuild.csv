@@ -14,7 +14,7 @@ Arakkonam,sub_jail,general,Grade II Warder,6,6
 Arani,sub_jail,general,Assistant Jailer,1,0
 Arani,sub_jail,general,Chief Head Warder,2,2
 Arani,sub_jail,general,Grade I Warder,2,2
-Arani,sub_jail,general,Grade II Warder,6,2
+Arani,sub_jail,general,Grade II Warder,6,1
 Aranthangi,sub_jail,general,Assistant Jailer,1,1
 Aranthangi,sub_jail,general,Chief Head Warder,2,2
 Aranthangi,sub_jail,general,Grade I Warder,2,2
@@ -55,13 +55,13 @@ Chennai - I,central_jail,general,Assistant Jailer,10,7
 Chennai - I,central_jail,general,Chief Head Warder,18,17
 Chennai - I,central_jail,general,Deputy Jailer,3,3
 Chennai - I,central_jail,general,Grade I Warder,63,63
-Chennai - I,central_jail,general,Grade II Warder,84,79
+Chennai - I,central_jail,general,Grade II Warder,84,76
 Chennai - I,central_jail,general,Jailer,2,1
 Chennai - II,central_jail,general,Assistant Jailer,13,13
 Chennai - II,central_jail,general,Chief Head Warder,15,14
 Chennai - II,central_jail,general,Deputy Jailer,2,2
 Chennai - II,central_jail,general,Grade I Warder,85,85
-Chennai - II,central_jail,general,Grade II Warder,118,116
+Chennai - II,central_jail,general,Grade II Warder,118,115
 Chennai - II,central_jail,general,Jailer,3,2
 Cheyyar,sub_jail,general,Chief Head Warder,1,1
 Cheyyar,sub_jail,general,Grade I Warder,3,3
@@ -74,7 +74,7 @@ Coimbatore,central_jail,general,Assistant Jailer,14,13
 Coimbatore,central_jail,general,Chief Head Warder,34,34
 Coimbatore,central_jail,general,Deputy Jailer,3,3
 Coimbatore,central_jail,general,Grade I Warder,88,87
-Coimbatore,central_jail,general,Grade II Warder,171,148
+Coimbatore,central_jail,general,Grade II Warder,171,146
 Coimbatore,central_jail,general,Jailer,2,1
 Coimbatore,spw,women,Assistant Jailer,3,3
 Coimbatore,spw,women,Chief Head Warder,5,5
@@ -87,7 +87,7 @@ Coonoor,sub_jail,general,Chief Head Warder,2,2
 Coonoor,sub_jail,general,Grade I Warder,2,2
 Coonoor,sub_jail,general,Grade II Warder,6,3
 Cuddalore,central_jail,general,Assistant Jailer,10,10
-Cuddalore,central_jail,general,Chief Head Warder,23,23
+Cuddalore,central_jail,general,Chief Head Warder,23,22
 Cuddalore,central_jail,general,Deputy Jailer,1,1
 Cuddalore,central_jail,general,Grade I Warder,71,69
 Cuddalore,central_jail,general,Grade II Warder,116,116
@@ -113,7 +113,7 @@ D.J. Dharmapuri,district_jail,general,Assistant Jailer,3,2
 D.J. Dharmapuri,district_jail,general,Chief Head Warder,5,5
 D.J. Dharmapuri,district_jail,general,Deputy Jailer,1,1
 D.J. Dharmapuri,district_jail,general,Grade I Warder,3,3
-D.J. Dharmapuri,district_jail,general,Grade II Warder,17,18
+D.J. Dharmapuri,district_jail,general,Grade II Warder,17,17
 D.J. Dharmapuri,district_jail,general,Jailer,1,0
 D.J. Dindigul,district_jail,general,Assistant Jailer,3,2
 D.J. Dindigul,district_jail,general,Chief Head Warder,5,5
@@ -208,7 +208,7 @@ Kanniyakumari @ Nagercoil,district_jail,general,Grade I Warder,4,4
 Kanniyakumari @ Nagercoil,district_jail,general,Grade II Warder,12,12
 Kanniyakumari @ Nagercoil,district_jail,general,Jailer,1,0
 Karur,sub_jail,general,Assistant Jailer,1,1
-Karur,sub_jail,general,Chief Head Warder,2,2
+Karur,sub_jail,general,Chief Head Warder,2,1
 Karur,sub_jail,general,Grade I Warder,2,2
 Karur,sub_jail,general,Grade II Warder,6,6
 Keeranur,sub_jail,general,Assistant Jailer,1,0
@@ -258,7 +258,7 @@ Madurai,spw,women,Assistant Jailer,3,3
 Madurai,spw,women,Chief Head Warder,5,5
 Madurai,spw,women,Deputy Jailer,1,0
 Madurai,spw,women,Grade I Warder,3,3
-Madurai,spw,women,Grade II Warder,17,15
+Madurai,spw,women,Grade II Warder,17,16
 Madurai,spw,women,Jailer,1,1
 Madurantagam,sub_jail,general,Assistant Jailer,1,0
 Madurantagam,sub_jail,general,Chief Head Warder,2,2
@@ -309,7 +309,7 @@ Nannilam,sub_jail,general,Grade II Warder,6,3
 Nilakottai,women_sub_jail,women,Assistant Jailer,1,1
 Nilakottai,women_sub_jail,women,Chief Head Warder,2,2
 Nilakottai,women_sub_jail,women,Grade I Warder,2,2
-Nilakottai,women_sub_jail,women,Grade II Warder,6,6
+Nilakottai,women_sub_jail,women,Grade II Warder,6,4
 Omalur,sub_jail,general,Assistant Jailer,1,0
 Omalur,sub_jail,general,Chief Head Warder,2,2
 Omalur,sub_jail,general,Grade I Warder,2,2
@@ -325,7 +325,7 @@ Palani,sub_jail,general,Grade II Warder,6,6
 Palayamkottai,central_jail,general,Assistant Jailer,13,13
 Palayamkottai,central_jail,general,Chief Head Warder,29,29
 Palayamkottai,central_jail,general,Deputy Jailer,3,3
-Palayamkottai,central_jail,general,Grade I Warder,81,79
+Palayamkottai,central_jail,general,Grade I Warder,81,76
 Palayamkottai,central_jail,general,Grade II Warder,149,149
 Palayamkottai,central_jail,general,Jailer,2,1
 Palladam,sub_jail,general,Assistant Jailer,1,1
@@ -368,7 +368,7 @@ Ponneri,sub_jail,general,Assistant Jailer,1,0
 Ponneri,sub_jail,general,Chief Head Warder,2,2
 Ponneri,sub_jail,general,Grade I Warder,2,2
 Ponneri,sub_jail,general,Grade II Warder,6,5
-Poonamallee (Men),special_sub_jail,general,Assistant Jailer,1,1
+Poonamallee (Men),special_sub_jail,general,Assistant Jailer,1,0
 Poonamallee (Men),special_sub_jail,general,Chief Head Warder,1,1
 Poonamallee (Men),special_sub_jail,general,Grade I Warder,2,2
 Poonamallee (Men),special_sub_jail,general,Grade II Warder,6,2
@@ -387,7 +387,7 @@ S.J. Musiri,sub_jail,general,Grade II Warder,6,3
 S.J. Paramathy,sub_jail,general,Assistant Jailer,1,0
 S.J. Paramathy,sub_jail,general,Chief Head Warder,2,2
 S.J. Paramathy,sub_jail,general,Grade I Warder,2,1
-S.J. Paramathy,sub_jail,general,Grade II Warder,6,5
+S.J. Paramathy,sub_jail,general,Grade II Warder,6,4
 S.J. Pattukottai,sub_jail,general,Assistant Jailer,1,0
 S.J. Pattukottai,sub_jail,general,Chief Head Warder,2,2
 S.J. Pattukottai,sub_jail,general,Grade I Warder,2,2
@@ -422,7 +422,7 @@ S.J. Women Dharmapuri,sub_jail,general,Grade II Warder,6,6
 Saidapet,sub_jail,general,Assistant Jailer,1,1
 Saidapet,sub_jail,general,Chief Head Warder,2,2
 Saidapet,sub_jail,general,Grade I Warder,2,2
-Saidapet,sub_jail,general,Grade II Warder,6,5
+Saidapet,sub_jail,general,Grade II Warder,6,4
 Salem,central_jail,general,Assistant Jailer,13,13
 Salem,central_jail,general,Chief Head Warder,23,23
 Salem,central_jail,general,Deputy Jailer,2,2
@@ -433,7 +433,7 @@ Salem (Women),special_sub_jail,general,Assistant Jailer,1,1
 Salem (Women),special_sub_jail,general,Chief Head Warder,3,3
 Salem (Women),special_sub_jail,general,Deputy Jailer,1,1
 Salem (Women),special_sub_jail,general,Grade I Warder,7,7
-Salem (Women),special_sub_jail,general,Grade II Warder,23,17
+Salem (Women),special_sub_jail,general,Grade II Warder,23,14
 Sankagiri,sub_jail,general,Assistant Jailer,1,1
 Sankagiri,sub_jail,general,Chief Head Warder,2,2
 Sankagiri,sub_jail,general,Grade I Warder,2,2
@@ -515,7 +515,7 @@ Thoothukudi @ Perurani,district_jail,general,Jailer,1,0
 Thuckalay,women_sub_jail,women,Assistant Jailer,1,1
 Thuckalay,women_sub_jail,women,Chief Head Warder,2,2
 Thuckalay,women_sub_jail,women,Grade I Warder,2,2
-Thuckalay,women_sub_jail,women,Grade II Warder,6,6
+Thuckalay,women_sub_jail,women,Grade II Warder,6,5
 Thuraiyur,sub_jail,general,Assistant Jailer,1,0
 Thuraiyur,sub_jail,general,Chief Head Warder,2,2
 Thuraiyur,sub_jail,general,Grade I Warder,2,2
@@ -589,15 +589,15 @@ Vedasandur,sub_jail,general,Chief Head Warder,2,2
 Vedasandur,sub_jail,general,Grade I Warder,2,2
 Vedasandur,sub_jail,general,Grade II Warder,6,6
 Vellore,central_jail,general,Assistant Jailer,14,13
-Vellore,central_jail,general,Chief Head Warder,29,27
+Vellore,central_jail,general,Chief Head Warder,29,26
 Vellore,central_jail,general,Deputy Jailer,3,3
 Vellore,central_jail,general,Grade I Warder,73,72
-Vellore,central_jail,general,Grade II Warder,120,106
-Vellore,central_jail,general,Jailer,2,2
+Vellore,central_jail,general,Grade II Warder,120,105
+Vellore,central_jail,general,Jailer,2,1
 Vellore,spw,women,Assistant Jailer,3,3
 Vellore,spw,women,Chief Head Warder,5,5
 Vellore,spw,women,Deputy Jailer,1,1
-Vellore,spw,women,Grade I Warder,17,15
+Vellore,spw,women,Grade I Warder,17,13
 Vellore,spw,women,Grade II Warder,33,25
 Vellore,spw,women,Jailer,1,0
 Villupuram,district_jail,general,Assistant Jailer,3,2
@@ -608,7 +608,7 @@ Villupuram,district_jail,general,Grade II Warder,17,17
 Villupuram,district_jail,general,Jailer,1,0
 Villupuram,women_sub_jail,women,Assistant Jailer,1,1
 Villupuram,women_sub_jail,women,Chief Head Warder,2,2
-Villupuram,women_sub_jail,women,Grade I Warder,2,2
+Villupuram,women_sub_jail,women,Grade I Warder,2,1
 Villupuram,women_sub_jail,women,Grade II Warder,6,6
 Virudhachalam,sub_jail,general,Assistant Jailer,1,1
 Virudhachalam,sub_jail,general,Chief Head Warder,2,2

@@ -22,7 +22,7 @@ class TestVacancyStatement(unittest.TestCase):
     def test_statement_adds_up_to_the_official_figures(self):
         rows = [r for group in topup.load_statement().values() for r in group]
         self.assertEqual(sum(r[1] for r in rows), 4159)
-        self.assertEqual(sum(r[2] for r in rows), 3856)
+        self.assertEqual(sum(r[2] for r in rows), 3829)
 
     def test_names_ignore_prefix_and_closed_suffix(self):
         self.assertEqual(topup.normalise('S.J. Keeranur (Closed)'), 'keranur')
@@ -187,6 +187,68 @@ class TestOnlyTheKnownThree(unittest.TestCase):
         cr = ArchiveCursor(jails, [(7, 'Jailer'), (8, 'Jailer')], {'Jailer': 1})
         flag_fix.migrate(cr, '19.0.2.9.0')
         self.assertEqual([j['flagged'] for j in jails], [True, False])
+
+
+_SHEET_PATH = pathlib.Path(__file__).resolve().parents[1] / 'migrations' / '19.0.2.9.2' / 'post-migrate.py'
+_sheet_spec = importlib.util.spec_from_file_location('sheet_migration', _SHEET_PATH)
+sheet = importlib.util.module_from_spec(_sheet_spec)
+_sheet_spec.loader.exec_module(sheet)
+
+
+class SheetCursor(FakeCursor):
+    """FakeCursor that also applies the filled-figure UPDATE to a dict of {(jail id, role): [sanctioned, filled]}."""
+
+    def __init__(self, jails, figures):
+        super().__init__(jails, [], {})
+        self.figures, self.rowcount = figures, 0
+
+    def execute(self, sql, params=None):
+        sql = ' '.join(sql.split())
+        if sql.startswith('UPDATE prison_designation_vacancy'):
+            key = (params['pid'], params['role'])
+            self.rowcount = 0
+            if key in self.figures and self.figures[key][1] == params['old']:
+                self.figures[key][1] = params['new']
+                self.rowcount = 1
+        else:
+            super().execute(sql, params)
+
+
+class TestSheetCorrections(unittest.TestCase):
+
+    def test_the_statement_already_carries_the_sheet_figures(self):
+        filled = {(k[0], k[1], r[0]): r[2] for k, rows in topup.load_statement().items() for r in rows}
+        for name, jail_type, role, _old, new in sheet.CORRECTIONS:
+            self.assertEqual(filled[(name, jail_type, role)], new, (name, role))
+
+    def test_corrections_lower_filled_by_27_and_nothing_else_moves(self):
+        self.assertEqual(sum(new - old for *_k, old, new in sheet.CORRECTIONS), -27)
+        self.assertEqual(len(sheet.CORRECTIONS), 20)
+        self.assertEqual(len({c[:3] for c in sheet.CORRECTIONS}), 20)
+
+    def _run(self, figures):
+        jails = [{'id': 1, 'name': 'Arani', 'type': 'sub_jail', 'active': True}]
+        cr = SheetCursor(jails, figures)
+        return sheet.apply_corrections(cr, topup, topup.load_statement()), figures
+
+    def test_a_row_at_the_old_figure_is_updated(self):
+        (changed, _), figures = self._run({(1, 'Grade II Warder'): [6, 2]})
+        self.assertEqual((changed, figures[(1, 'Grade II Warder')]), (1, [6, 1]))
+
+    def test_a_row_edited_by_hand_is_left_alone(self):
+        (changed, _), figures = self._run({(1, 'Grade II Warder'): [6, 4]})
+        self.assertEqual((changed, figures[(1, 'Grade II Warder')]), (0, [6, 4]))
+
+    def test_running_it_twice_changes_nothing_more(self):
+        figures = {(1, 'Grade II Warder'): [6, 2]}
+        self._run(figures)
+        (changed, _), figures = self._run(figures)
+        self.assertEqual((changed, figures[(1, 'Grade II Warder')]), (0, [6, 1]))
+
+    def test_institutions_missing_on_a_server_are_reported_not_fatal(self):
+        (_, not_found), _ = self._run({})
+        self.assertIn('Vellore <central_jail>', not_found)
+        self.assertNotIn('Arani <sub_jail>', not_found)
 
 
 if __name__ == '__main__':
