@@ -49,7 +49,9 @@ class FakeCursor:
 
     def execute(self, sql, params=None):
         sql = ' '.join(sql.split())
-        if sql.startswith('SELECT id FROM prison_jail WHERE name'):
+        if sql == 'SELECT id FROM prison_jail WHERE name = %s AND active':
+            self._out = [(j['id'],) for j in self.jails if j['name'] == params[0] and j['active']]
+        elif sql.startswith('SELECT id FROM prison_jail WHERE name'):
             self._out = [(j['id'],) for j in self.jails
                          if j['name'] == params[0] and j['type'] == params[1] and j['active']]
         elif sql.startswith('SELECT id, name, jail_type FROM prison_jail'):
@@ -244,6 +246,12 @@ class TestSheetCorrections(unittest.TestCase):
         self._run(figures)
         (changed, _), figures = self._run(figures)
         self.assertEqual((changed, figures[(1, 'Grade II Warder')]), (0, [6, 1]))
+
+    def test_a_renamed_institution_is_found_by_its_other_spelling(self):
+        jails = [{'id': 9, 'name': 'Paramathay Vellore', 'type': 'special_sub_jail', 'active': True}]
+        figures = {(9, 'Grade II Warder'): [6, 5]}
+        (changed, _), _ = sheet.apply_corrections(SheetCursor(jails, figures), topup, topup.load_statement()), figures
+        self.assertEqual((changed, figures[(9, 'Grade II Warder')]), (1, [6, 4]))
 
     def test_institutions_missing_on_a_server_are_reported_not_fatal(self):
         (_, not_found), _ = self._run({})
