@@ -10,7 +10,8 @@ import importlib.util
 import os
 
 
-def migrate(cr, version):
+def migrate(cr, version: str) -> None:
+    """Load the 2.7.0 top-up module and run it."""
     path = os.path.join(os.path.dirname(__file__), '..', '19.0.2.7.0', 'post-migrate.py')
     spec = importlib.util.spec_from_file_location('prison_vacancy_topup', path)
     module = importlib.util.module_from_spec(spec)
