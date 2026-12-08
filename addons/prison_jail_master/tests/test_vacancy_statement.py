@@ -125,6 +125,9 @@ class ArchiveCursor(FakeCursor):
         sql = ' '.join(sql.split())
         if sql.startswith('SELECT id FROM prison_jail WHERE name = %s AND NOT active'):
             self._out = [(j['id'],) for j in self.jails if j['name'] == params[0] and not j['active']]
+        elif sql.startswith('UPDATE prison_jail SET in_vacancy_statement = false'):
+            for jail in self.jails:
+                jail['flagged'] = False
         elif sql.startswith('UPDATE prison_jail SET in_vacancy_statement'):
             next(j for j in self.jails if j['id'] == params[0])['flagged'] = True
         else:
@@ -156,6 +159,34 @@ class TestFlagArchived(unittest.TestCase):
         statement = {('SICA, Tiruchirappalli', 'special_sub_jail'): [('Jailer', 1, 1)]}
         restored, jails = self._run(jails, [], statement)
         self.assertEqual((restored, jails[0].get('flagged')), ([], None))
+
+
+_FIX_PATH = pathlib.Path(__file__).resolve().parents[1] / 'migrations' / '19.0.2.9.1' / 'post-migrate.py'
+_fix_spec = importlib.util.spec_from_file_location('flag_fix_migration', _FIX_PATH)
+flag_fix = importlib.util.module_from_spec(_fix_spec)
+_fix_spec.loader.exec_module(flag_fix)
+
+
+class TestOnlyTheKnownThree(unittest.TestCase):
+
+    def test_only_the_three_known_institutions_can_be_flagged(self):
+        statement = topup.load_statement()
+        names = {key[0] for key in restore.known_archived(statement)}
+        self.assertEqual(names, set(restore.ARCHIVED_IN_STATEMENT))
+        self.assertNotIn('S.J. Portonova', names)
+        self.assertNotIn('S.J. Women Dharmapuri', names)
+
+    def test_the_three_add_up_to_the_gap_the_statement_leaves(self):
+        rows = [r for key, group in topup.load_statement().items()
+                if key[0] in restore.ARCHIVED_IN_STATEMENT for r in group]
+        self.assertEqual((sum(r[1] for r in rows), sum(r[2] for r in rows)), (18, 17))
+
+    def test_fix_clears_a_wrong_flag_and_keeps_the_right_one(self):
+        jails = [{'id': 7, 'name': 'Female Jail, Perurani', 'type': 'sub_jail', 'active': False, 'flagged': True},
+                 {'id': 8, 'name': 'S.J. Portonova', 'type': 'sub_jail', 'active': False, 'flagged': True}]
+        cr = ArchiveCursor(jails, [(7, 'Jailer'), (8, 'Jailer')], {'Jailer': 1})
+        flag_fix.migrate(cr, '19.0.2.9.0')
+        self.assertEqual([j['flagged'] for j in jails], [True, False])
 
 
 if __name__ == '__main__':

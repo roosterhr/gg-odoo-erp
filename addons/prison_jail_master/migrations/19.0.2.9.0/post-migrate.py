@@ -9,15 +9,24 @@
 # figures would drop out of the totals. They stay archived (out of the prison lists); this step only
 # sets their in_vacancy_statement flag, which the Vacancy totals also accept.
 #
-# A statement institution is flagged only when no active jail already stands for it, exactly one
-# archived jail has its exact name, and that jail holds real rank-wise rows. Anything else is left
-# alone, so running it again changes nothing.
+# Only the three institutions below are ever flagged. Guessing from names is not safe: on dev two
+# archived jails ("S.J. Portonova", "S.J. Women Dharmapuri") share a statement name, but their
+# prisons are already counted under the active spellings "Parangipet" and "Dharamapuri", so flagging
+# them counted those prisons twice. Each one is flagged only when no active jail already stands for
+# it, exactly one archived jail has its exact name, and that jail holds real rank-wise rows.
 
 import importlib.util
 import logging
 import os
 
 _logger = logging.getLogger(__name__)
+
+# Statement institutions whose jail record is archived and has no active twin under any spelling.
+ARCHIVED_IN_STATEMENT = frozenset({
+    'D.J. Chengalpattu Women Annex',
+    'Female Jail, Perurani',
+    'SICA, Tiruchirappalli',
+})
 
 _TOPUP = os.path.join(os.path.dirname(__file__), '..', '19.0.2.7.0', 'post-migrate.py')
 
@@ -28,6 +37,11 @@ def _load_topup():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def known_archived(statement: dict) -> dict:
+    """The part of the statement that may be flagged: only the institutions named above."""
+    return {key: rows for key, rows in statement.items() if key[0] in ARCHIVED_IN_STATEMENT}
 
 
 def flag_archived(cr, topup, statement: dict) -> list:
@@ -50,6 +64,6 @@ def migrate(cr, version: str) -> None:
     if not version:
         return
     topup = _load_topup()
-    flagged = flag_archived(cr, topup, topup.load_statement())
+    flagged = flag_archived(cr, topup, known_archived(topup.load_statement()))
     _logger.info('[prison_jail_master] vacancy statement: %d archived institution(s) flagged for the totals: %s',
                  len(flagged), ', '.join(flagged) or '-')
