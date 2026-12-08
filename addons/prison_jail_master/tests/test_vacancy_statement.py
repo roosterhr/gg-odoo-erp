@@ -25,10 +25,15 @@ class TestVacancyStatement(unittest.TestCase):
         self.assertEqual(sum(r[2] for r in rows), 3856)
 
     def test_names_ignore_prefix_and_closed_suffix(self):
-        self.assertEqual(topup.normalise('S.J. Keeranur (Closed)'), 'keeranur')
-        self.assertEqual(topup.normalise('D.J. Attur'), 'attur')
+        self.assertEqual(topup.normalise('S.J. Keeranur (Closed)'), 'keranur')
+        self.assertEqual(topup.normalise('D.J. Attur'), 'atur')
         self.assertEqual(topup.normalise('Kodaikanal (Temporary Closed)'), 'kodaikanal')
-        self.assertEqual(topup.normalise('Nilakottai'), 'nilakottai')
+        self.assertEqual(topup.normalise('Nilakottai'), 'nilakotai')
+
+    def test_spelling_variants_meet(self):
+        self.assertEqual(topup.normalise('Manaparai'), topup.normalise('Manapparai (Closed)'))
+        self.assertEqual(topup.normalise('Madurantagam'), topup.normalise('Maduranthagam'))
+        self.assertNotEqual(topup.normalise('Dharapuram'), topup.normalise('Dharmapuri'))
 
 
 if __name__ == '__main__':

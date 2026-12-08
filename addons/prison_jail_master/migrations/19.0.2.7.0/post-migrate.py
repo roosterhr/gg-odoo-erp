@@ -11,9 +11,11 @@
 # ended up with NO per-role rows, so the Vacancy page fell short of the statement.
 #
 # What it does: for every CSV institution that currently has no per-role rows, find its jail by
-# exact name, then by a normalised name (prefix "S.J."/"D.J." and suffix "(Closed)" ignored), and
-# insert its rows. It never deletes or edits existing rows, so it is safe to run again.
-# Institutions it still cannot resolve are logged by name.
+# exact name, then by a normalised name (prefix "S.J."/"D.J." and suffix "(Closed)" ignored, doubled
+# letters and Tamil spelling variants such as th/t folded), and insert its rows. An institution that
+# only carries the single "Total Strength" placeholder line counts as having no per-role rows: that
+# placeholder is replaced by the real rank-wise rows. Real per-role rows are never deleted or edited,
+# so it is safe to run again. Institutions it still cannot resolve are logged by name.
 
 import csv
 import logging
@@ -23,12 +25,15 @@ import re
 _logger = logging.getLogger(__name__)
 
 _CSV = os.path.join(os.path.dirname(__file__), '..', '19.0.2.5.0', 'designation_rebuild.csv')
+_PLACEHOLDER = 'Total Strength'
 _NOISE = re.compile(r'^(?:s\.?j\.?|d\.?j\.?)\s+|\s*\(\s*(?:temporary\s+)?closed\s*\)\s*$', re.IGNORECASE)
 
 
 def normalise(name):
-    """Institution name without its "S.J."/"D.J." prefix or "(Closed)" suffix, lower-cased."""
-    return _NOISE.sub('', _NOISE.sub('', (name or '').strip())).strip().lower()
+    """Comparison key: no "S.J."/"D.J." prefix or "(Closed)" suffix, lower-cased, doubled letters
+    folded and th/dh read as t/d, so "Manaparai" = "Manapparai" and "Madurantagam" = "Maduranthagam"."""
+    key = _NOISE.sub('', _NOISE.sub('', (name or '').strip())).strip().lower()
+    return re.sub(r'(.)\1+', r'\1', key).replace('th', 't').replace('dh', 'd')
 
 
 def load_statement(path=_CSV):
@@ -43,19 +48,39 @@ def load_statement(path=_CSV):
 
 
 def _resolve_jail(cr, name, jail_type):
-    """Id of the one jail that is `name` (exactly, then normalised) of `jail_type`, else None."""
-    cr.execute("SELECT id FROM prison_jail WHERE name = %s AND jail_type = %s", [name, jail_type])
+    """Id of the one ACTIVE jail that is `name` (exactly, then normalised) of `jail_type`, else None.
+
+    Archived jails are ignored: an archived duplicate must not make a name ambiguous.
+
+    When no jail of that type has the name, a single jail of another type is accepted, but only if
+    it has no per-role rows yet, so an institution typed differently on this server is still found.
+    """
+    cr.execute("SELECT id FROM prison_jail WHERE name = %s AND jail_type = %s AND active", [name, jail_type])
     found = [r[0] for r in cr.fetchall()]
-    if len(found) != 1:
-        cr.execute("SELECT id, name FROM prison_jail WHERE jail_type = %s", [jail_type])
-        wanted = normalise(name)
-        found = [jid for jid, jname in cr.fetchall() if normalise(jname) == wanted]
-    return found[0] if len(found) == 1 else None
+    if len(found) == 1:
+        return found[0]
+    cr.execute("SELECT id, name, jail_type FROM prison_jail WHERE active")
+    wanted = normalise(name)
+    same_name = [(jid, jtype) for jid, jname, jtype in cr.fetchall() if normalise(jname) == wanted]
+    typed = [jid for jid, jtype in same_name if jtype == jail_type]
+    if len(typed) == 1:
+        return typed[0]
+    other = [jid for jid, jtype in same_name if jtype != jail_type and not _has_rows(cr, jid)]
+    return other[0] if not typed and len(other) == 1 else None
 
 
 def _has_rows(cr, jail_id):
-    cr.execute("SELECT 1 FROM prison_designation_vacancy WHERE prison_id = %s LIMIT 1", [jail_id])
+    """True when the jail has real per-role rows (the "Total Strength" placeholder does not count)."""
+    cr.execute("""SELECT 1 FROM prison_designation_vacancy
+                   WHERE prison_id = %s AND COALESCE(role_name, '') <> %s LIMIT 1""",
+               [jail_id, _PLACEHOLDER])
     return bool(cr.fetchone())
+
+
+def _clear_placeholder(cr, jail_id):
+    """Remove the single "Total Strength" line, which the real rank-wise rows replace."""
+    cr.execute("DELETE FROM prison_designation_vacancy WHERE prison_id = %s AND role_name = %s",
+               [jail_id, _PLACEHOLDER])
 
 
 def _insert_rows(cr, jail_id, rows, role_ids):
@@ -82,6 +107,7 @@ def topup(cr, statement):
         if not jail_id:
             unresolved.append('%s <%s>' % (name, jail_type))
         elif not _has_rows(cr, jail_id) and all(r[0] in role_ids for r in rows):
+            _clear_placeholder(cr, jail_id)
             _insert_rows(cr, jail_id, rows, role_ids)
             filled.append(name)
     return filled, unresolved
