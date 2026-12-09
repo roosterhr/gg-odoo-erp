@@ -274,14 +274,19 @@ class AnnexCursor:
     def execute(self, sql, params=None):
         sql = ' '.join(sql.split())
         if sql.startswith('SELECT id, active'):
-            self._out = [(j['id'], j['active'], j['type'], j['hier']) for j in self.jails if j['name'] == params[0]]
-        elif sql.startswith('UPDATE prison_jail SET active = true'):
+            self._out = [(j['id'], j['active'], j['type'], j['hier'], j['name'])
+                         for j in self.jails if j['name'] in params]
+        elif sql.startswith('UPDATE prison_jail SET name'):
             for j in self.jails:
-                if j['id'] == params[0]:
-                    j.update(active=True, type='women_sub_jail', hier='women')
+                if j['id'] == params[1]:
+                    j.update(name=params[0], active=True, type='women_sub_jail', hier='women')
 
     def fetchall(self):
         return self._out
+
+
+NEW_NAMES = ['D.J. Chengalpattu (Women Annex)', 'D.J. Thoothukudi @ Perurani (Women Annex)',
+             'D.J. Tiruppur (Women Annex)']
 
 
 class TestWomenAnnexes(unittest.TestCase):
@@ -290,12 +295,14 @@ class TestWomenAnnexes(unittest.TestCase):
         return [
             {'id': 291, 'name': 'D.J. Chengalpattu Women Annex', 'active': False, 'type': 'sub_jail', 'hier': 'general'},
             {'id': 305, 'name': 'Female Jail, Perurani', 'active': False, 'type': 'sub_jail', 'hier': 'general'},
+            {'id': 353, 'name': 'Tiruppur Annex', 'active': True, 'type': 'women_sub_jail', 'hier': 'women'},
         ]
 
-    def test_archived_annexes_become_active_women_sub_jails(self):
+    def test_annexes_become_active_women_sub_jails_with_the_dj_name(self):
         jails = self._jails()
         changed = annex.activate_women_annexes(AnnexCursor(jails))
-        self.assertEqual(len(changed), 2)
+        self.assertEqual(changed, NEW_NAMES)
+        self.assertEqual([j['name'] for j in jails], NEW_NAMES)
         self.assertTrue(all(j['active'] and j['type'] == 'women_sub_jail' and j['hier'] == 'women' for j in jails))
 
     def test_running_it_twice_changes_nothing_more(self):
@@ -303,10 +310,16 @@ class TestWomenAnnexes(unittest.TestCase):
         annex.activate_women_annexes(AnnexCursor(jails))
         self.assertEqual(annex.activate_women_annexes(AnnexCursor(jails)), [])
 
+    def test_a_server_already_renamed_by_hand_is_left_alone(self):
+        jails = self._jails()
+        for j, n in zip(jails, NEW_NAMES):
+            j.update(name=n, active=True, type='women_sub_jail', hier='women')
+        self.assertEqual(annex.activate_women_annexes(AnnexCursor(jails)), [])
+
     def test_an_annex_with_two_jails_of_that_name_is_left_alone(self):
         jails = self._jails() + [dict(self._jails()[0], id=999)]
         changed = annex.activate_women_annexes(AnnexCursor(jails))
-        self.assertEqual(changed, ['Female Jail, Perurani'])
+        self.assertEqual(changed, NEW_NAMES[1:])
         self.assertFalse(jails[0]['active'])
 
     def test_a_server_without_the_annexes_is_not_an_error(self):

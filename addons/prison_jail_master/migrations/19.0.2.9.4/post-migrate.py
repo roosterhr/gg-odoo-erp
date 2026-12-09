@@ -1,48 +1,54 @@
 # Part of TNPD Prison Management System.
 # License: LGPL-3
 #
-# Shows the two women annexes in Prison Info and the women's prison list.
+# Shows the three women annexes in Prison Info and the women's prison list, tagged "D.J.".
 #
 # The sheet "Vacancy list on 21.08.2026" lists three women annexes: Chengalpattu, Perurani and
 # Tiruppur. Only "Tiruppur Annex" was an active Women Sub-Jail; the other two were archived general
 # sub jails, so they were missing from the women's list (their posts were still counted in the Vacancy
-# totals through the in_vacancy_statement flag). This step makes them active Women Sub-Jails, the same
-# as Tiruppur Annex. The Vacancy totals do not change (4159 / 3829 / 330 / 141): they count a prison
-# once, whether it is active or flagged.
+# totals through the in_vacancy_statement flag). This step makes them active Women Sub-Jails and gives
+# all three the same name pattern, "D.J. <place> (Women Annex)". A District Jail must have Hierarchy =
+# General, so the type stays Women Sub-Jail; only the name carries the D.J. tag. The Vacancy totals do
+# not change (4159 / 3829 / 330 / 141): they count a prison once, whether it is active or flagged.
 #
-# Each annex is touched only when exactly one jail has its exact name and it is not already an
-# active women sub jail, so running this again, or on a server that was fixed by hand, changes nothing.
+# Each annex is touched only when exactly one jail has its old or new name and it is not already
+# right, so running this again, or on a server that was fixed by hand, changes nothing.
 
 import logging
 
 _logger = logging.getLogger(__name__)
 
-# Statement name -> the jail record that carries it.
-WOMEN_ANNEXES = ('D.J. Chengalpattu Women Annex', 'Female Jail, Perurani')
+# (name before, name after)
+WOMEN_ANNEXES = (
+    ('D.J. Chengalpattu Women Annex', 'D.J. Chengalpattu (Women Annex)'),
+    ('Female Jail, Perurani', 'D.J. Thoothukudi @ Perurani (Women Annex)'),
+    ('Tiruppur Annex', 'D.J. Tiruppur (Women Annex)'),
+)
 
 
-def activate_women_annexes(cr, names=WOMEN_ANNEXES) -> list:
-    """Make each named annex an active Women Sub-Jail. Returns the names that were changed."""
+def activate_women_annexes(cr, annexes=WOMEN_ANNEXES) -> list:
+    """Rename each annex and make it an active Women Sub-Jail. Returns the new names that were changed."""
     changed = []
-    for name in names:
-        cr.execute("SELECT id, active, jail_type, hierarchy_type FROM prison_jail WHERE name = %s", [name])
+    for old, new in annexes:
+        cr.execute("SELECT id, active, jail_type, hierarchy_type, name FROM prison_jail "
+                   "WHERE name IN (%s, %s)", [old, new])
         found = cr.fetchall()
         if len(found) != 1:
             _logger.warning('[prison_jail_master] women annex %r: %d jail(s) with that name, left as is',
-                            name, len(found))
+                            old, len(found))
             continue
-        jail_id, active, jail_type, hierarchy = found[0]
-        if active and jail_type == 'women_sub_jail' and hierarchy == 'women':
+        jail_id, active, jail_type, hierarchy, name = found[0]
+        if name == new and active and jail_type == 'women_sub_jail' and hierarchy == 'women':
             continue
-        cr.execute("UPDATE prison_jail SET active = true, jail_type = 'women_sub_jail', "
-                   "hierarchy_type = 'women', write_date = now() WHERE id = %s", [jail_id])
-        changed.append(name)
+        cr.execute("UPDATE prison_jail SET name = %s, active = true, jail_type = 'women_sub_jail', "
+                   "hierarchy_type = 'women', write_date = now() WHERE id = %s", [new, jail_id])
+        changed.append(new)
     return changed
 
 
 def migrate(cr, version: str) -> None:
-    """Activate the Chengalpattu and Perurani women annexes; skipped on a fresh install (no version)."""
+    """Tag and activate the three women annexes; skipped on a fresh install (no version)."""
     if not version:
         return
     changed = activate_women_annexes(cr)
-    _logger.info('[prison_jail_master] women annexes made active: %s', ', '.join(changed) or 'none needed')
+    _logger.info('[prison_jail_master] women annexes updated: %s', ', '.join(changed) or 'none needed')
