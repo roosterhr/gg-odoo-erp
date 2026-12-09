@@ -326,5 +326,55 @@ class TestWomenAnnexes(unittest.TestCase):
         self.assertEqual(annex.activate_women_annexes(AnnexCursor([])), [])
 
 
+class TypeCursor:
+    """Cursor over a list of jail dicts for the jail-type step."""
+
+    def __init__(self, jails):
+        self.jails, self._out = jails, []
+
+    def execute(self, sql, params=None):
+        sql = ' '.join(sql.split())
+        if sql.startswith('SELECT id FROM prison_jail WHERE name'):
+            self._out = [(j['id'],) for j in self.jails
+                         if j['name'] == params[0] and j['type'] == params[1] and j['hier'] == 'general']
+        elif sql.startswith('UPDATE prison_jail SET jail_type'):
+            for j in self.jails:
+                if j['id'] == params[1]:
+                    j['type'] = params[0]
+
+    def fetchall(self):
+        return self._out
+
+
+class TestJailTypeFixes(unittest.TestCase):
+
+    def _jails(self):
+        return [
+            {'id': 3, 'name': 'Cuddalore', 'type': 'central_jail', 'hier': 'general'},
+            {'id': 309, 'name': 'Cuddalore', 'type': 'sub_jail', 'hier': 'general'},
+            {'id': 293, 'name': 'Cuddalore', 'type': 'women_sub_jail', 'hier': 'women'},
+            {'id': 302, 'name': 'Nanguneri (Men)', 'type': 'special_sub_jail', 'hier': 'general'},
+        ]
+
+    def test_the_two_prisons_get_the_sheet_type_and_the_others_are_untouched(self):
+        jails = self._jails()
+        self.assertEqual(annex.fix_jail_types(TypeCursor(jails)), ['Cuddalore', 'Nanguneri (Men)'])
+        self.assertEqual([j['type'] for j in jails],
+                         ['central_jail', 'special_sub_jail', 'women_sub_jail', 'sub_jail'])
+
+    def test_running_it_twice_changes_nothing_more(self):
+        jails = self._jails()
+        annex.fix_jail_types(TypeCursor(jails))
+        self.assertEqual(annex.fix_jail_types(TypeCursor(jails)), [])
+
+    def test_two_matching_jails_are_left_alone(self):
+        jails = self._jails() + [{'id': 999, 'name': 'Cuddalore', 'type': 'sub_jail', 'hier': 'general'}]
+        self.assertEqual(annex.fix_jail_types(TypeCursor(jails)), ['Nanguneri (Men)'])
+        self.assertEqual(jails[1]['type'], 'sub_jail')
+
+    def test_a_server_without_them_is_not_an_error(self):
+        self.assertEqual(annex.fix_jail_types(TypeCursor([])), [])
+
+
 if __name__ == '__main__':
     unittest.main()

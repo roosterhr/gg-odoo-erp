@@ -13,6 +13,11 @@
 #
 # Each annex is touched only when exactly one jail has its old or new name and it is not already
 # right, so running this again, or on a server that was fixed by hand, changes nothing.
+#
+# Two prisons also had the wrong type compared with the sheet: Cuddalore (15 posts) is a Special Sub
+# Jail there, and Nanguneri (17 posts) is a Sub Jail. Only the type changes, so the figures stay the same.
+# They are found by name + old type + General hierarchy and changed only when exactly one jail matches
+# (Cuddalore also names the Central Prison and the Women Sub-Jail, which this never touches).
 
 import logging
 
@@ -23,6 +28,12 @@ WOMEN_ANNEXES = (
     ('D.J. Chengalpattu Women Annex', 'D.J. Chengalpattu (Women Annex)'),
     ('Female Jail, Perurani', 'D.J. Thoothukudi @ Perurani (Women Annex)'),
     ('Tiruppur Annex', 'D.J. Tiruppur (Women Annex)'),
+)
+
+# (name, type before, type after); General hierarchy only
+JAIL_TYPE_FIXES = (
+    ('Cuddalore', 'sub_jail', 'special_sub_jail'),
+    ('Nanguneri (Men)', 'special_sub_jail', 'sub_jail'),
 )
 
 
@@ -46,9 +57,28 @@ def activate_women_annexes(cr, annexes=WOMEN_ANNEXES) -> list:
     return changed
 
 
+def fix_jail_types(cr, fixes=JAIL_TYPE_FIXES) -> list:
+    """Set the sheet's jail type on each listed prison. Returns the names that were changed."""
+    changed = []
+    for name, old_type, new_type in fixes:
+        cr.execute("SELECT id FROM prison_jail WHERE name = %s AND jail_type = %s "
+                   "AND hierarchy_type = 'general'", [name, old_type])
+        found = cr.fetchall()
+        if len(found) != 1:
+            _logger.info('[prison_jail_master] jail type %r: %d jail(s) still %s, left as is',
+                         name, len(found), old_type)
+            continue
+        cr.execute("UPDATE prison_jail SET jail_type = %s, write_date = now() WHERE id = %s",
+                   [new_type, found[0][0]])
+        changed.append(name)
+    return changed
+
+
 def migrate(cr, version: str) -> None:
-    """Tag and activate the three women annexes; skipped on a fresh install (no version)."""
+    """Tag the women annexes and fix two jail types; skipped on a fresh install (no version)."""
     if not version:
         return
     changed = activate_women_annexes(cr)
     _logger.info('[prison_jail_master] women annexes updated: %s', ', '.join(changed) or 'none needed')
+    typed = fix_jail_types(cr)
+    _logger.info('[prison_jail_master] jail types fixed: %s', ', '.join(typed) or 'none needed')
