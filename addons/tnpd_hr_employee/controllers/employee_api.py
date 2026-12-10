@@ -35,6 +35,30 @@ _JAIL_ALIAS_PREFIX_RE = re.compile(
 _WOMEN_TEXT_RE = re.compile(r'^\s*(SPECIAL\s*PRISON\s*FOR\s*WOMEN|SPW)\b', re.IGNORECASE)
 
 
+_DESIG_SUFFIX_RE = re.compile(r'\s*\((?:men|women|female|male|temporary)\)\s*', re.IGNORECASE)
+_DESIG_FIXES = (
+    (re.compile(r'\bjailor\b'), 'jailer'),
+    (re.compile(r'\bchie\b'), 'chief'),
+    (re.compile(r'^chw\b'), 'chief head warder'),
+    (re.compile(r'\bgrade\s*(i{1,2})\b'), lambda m: 'grade ' + m.group(1)),
+)
+
+
+def _canon_designation(text):
+    """One comparison key for a free-text designation.
+
+    "Grade II warder (men)", "GRADE II WARDER" and "Grade II Warder(Women)"
+    all map to "grade ii warder"; spelling variants (Jailor, Chie Head) and
+    stray newlines/spaces are folded too.
+    """
+    t = _DESIG_SUFFIX_RE.sub(' ', (text or '').replace('\n', ' ')).lower()
+    t = ' '.join(t.replace('temporary', ' ').split())
+    for rx, rep in _DESIG_FIXES:
+        t = rx.sub(rep, t)
+    t = re.sub(r'\bgrade ii\b', 'grade ii', t)
+    return ' '.join(t.split())
+
+
 def _normalize_jail_alias(text):
     """Canonical comparison key for a legacy jail-name string.
 
@@ -456,7 +480,12 @@ class EmployeeAPI(http.Controller):
         ]
 
         if kwargs.get('designation'):
-            domain.append(('x_designation', '=', kwargs['designation']))
+            wanted = _canon_designation(kwargs['designation'])
+            groups = request.env['hr.employee'].sudo().read_group(
+                [('active', '=', True)], ['x_designation'], ['x_designation'])
+            raw = [g['x_designation'] for g in groups
+                   if g['x_designation'] and _canon_designation(g['x_designation']) == wanted]
+            domain.append(('x_designation', 'in', raw or [kwargs['designation']]))
 
         if kwargs.get('status') and kwargs['status'] != 'all':
             domain.append(('x_status', '=', kwargs['status']))
@@ -486,9 +515,12 @@ class EmployeeAPI(http.Controller):
                     # actually stationed at the central jail itself.
                     no_district = ('x_district_jail_id', '=', False)
                     no_sub      = ('x_sub_jail_id', '=', False)
+                    # A district jail also shows its women annex's officers, and a
+                    # women's central prison the officers of the jails under it.
+                    scope = jail._personnel_scope_ids()
                     modern = expression.OR([
-                        [('x_sub_jail_id', '=', jail_id)],
-                        expression.AND([[('x_district_jail_id', '=', jail_id)], [no_sub]]),
+                        [('x_sub_jail_id', 'in', scope)],
+                        expression.AND([[('x_district_jail_id', 'in', scope)], [no_sub]]),
                         expression.AND([[('x_central_jail_id', '=', jail_id)], [no_district], [no_sub]]),
                     ])
                     # Legacy free-text fields (pre-Prison-Master imports) are
@@ -656,7 +688,19 @@ class EmployeeAPI(http.Controller):
                 ('x_employee_code', '!=', False), ('x_employee_code', '!=', ''),
                 ('x_designation', '!=', False), ('x_designation', '!=', ''),
             ], ['x_designation'])
-            designations = sorted({row['x_designation'] for row in rows})
+            # One option per role: variants of the same designation are merged,
+            # shown with the most common spelling stripped of (Men)/(Women).
+            shown = {}
+            for row in rows:
+                key = _canon_designation(row['x_designation'])
+                label = _DESIG_SUFFIX_RE.sub(' ', row['x_designation'].replace('\n', ' '))
+                shown.setdefault(key, ' '.join(label.split()))
+            roles = {'jailer': 'Jailer', 'deputy jailer': 'Deputy Jailer',
+                     'assistant jailer': 'Assistant Jailer',
+                     'chief head warder': 'Chief Head Warder',
+                     'grade i warder': 'Grade I Warder',
+                     'grade ii warder': 'Grade II Warder'}
+            designations = sorted({roles.get(k, v) for k, v in shown.items()})
             return self._json_response({'success': True, 'designations': designations})
         except Exception as exc:
             _logger.exception('GET /api/employees/designations failed: %s', exc)
