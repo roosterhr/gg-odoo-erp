@@ -32,7 +32,7 @@ import os
 from odoo import http
 from odoo.http import request
 from ..raven_shim import raven_log
-from ..vacancy_rule import role_row_domain, role_row_totals
+from ..vacancy_rule import counted_institutions, role_row_domain, role_row_totals
 
 _logger = logging.getLogger(__name__)
 
@@ -672,6 +672,8 @@ class PrisonJailApiController(http.Controller):
                     'total_children':   total_children,
                     'total':            len(all_parents) + total_children,
                     'closed_subjails':  closed_subjails,
+                    # same count as the Vacancy page, so the two screens always agree
+                    'total_institutions': counted_institutions(request.env.cr),
                 },
                 'data':            general_data,
                 'district_parents': district_parents,
