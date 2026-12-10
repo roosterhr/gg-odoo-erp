@@ -45,6 +45,20 @@ def role_row_domain() -> List[Tuple[str, str, Any]]:
     ]
 
 
+COUNTED_INSTITUTIONS_SQL = """
+    SELECT COUNT(DISTINCT dv.prison_id)
+      FROM prison_designation_vacancy dv
+     WHERE dv.role_id IN %s
+       AND dv.hierarchy_type IN %s
+"""
+
+
+def counted_institutions(cr: Any) -> int:
+    """How many institutions the Vacancy page counts (the ones with per-role rows)."""
+    cr.execute(COUNTED_INSTITUTIONS_SQL, [CANONICAL_ROLE_IDS, COUNTED_HIERARCHY_TYPES])
+    return int(cr.fetchone()[0] or 0)
+
+
 def role_row_totals(designation_vacancy: Any) -> Dict[int, Tuple[int, int]]:
     """
     {prison id: (sanctioned, filled)} summed over the counted per-role rows.
