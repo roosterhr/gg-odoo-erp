@@ -46,17 +46,42 @@ def role_row_domain() -> List[Tuple[str, str, Any]]:
 
 
 COUNTED_INSTITUTIONS_SQL = """
-    SELECT COUNT(DISTINCT dv.prison_id)
+    SELECT DISTINCT dv.prison_id
       FROM prison_designation_vacancy dv
+      JOIN prison_jail j ON j.id = dv.prison_id
      WHERE dv.role_id IN %s
        AND dv.hierarchy_type IN %s
+       AND j.active = true
 """
 
 
-def counted_institutions(cr: Any) -> int:
-    """How many institutions the Vacancy page counts (the ones with per-role rows)."""
+def counted_institution_ids(cr: Any) -> List[int]:
+    """
+    Ids of the institutions that count: live (not archived) prisons with per-role rows.
+
+    An archived duplicate keeps its old vacancy rows, and a live record with no rows
+    (an annexe or a stray duplicate) is not an institution, so neither is counted.
+
+    Args:
+        cr: Database cursor.
+
+    Returns:
+        Prison ids, one per counted institution.
+    """
     cr.execute(COUNTED_INSTITUTIONS_SQL, [CANONICAL_ROLE_IDS, COUNTED_HIERARCHY_TYPES])
-    return int(cr.fetchone()[0] or 0)
+    return [row[0] for row in cr.fetchall()]
+
+
+def counted_institutions(cr: Any) -> int:
+    """How many institutions the Vacancy page counts.
+
+    Args:
+        cr: Database cursor.
+
+    Returns:
+        Number of counted institutions (the length of `counted_institution_ids`).
+    """
+    return len(counted_institution_ids(cr))
 
 
 def role_row_totals(designation_vacancy: Any) -> Dict[int, Tuple[int, int]]:
