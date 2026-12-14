@@ -23,6 +23,8 @@ from datetime import date, timedelta
 from odoo import http
 from odoo.http import request
 
+from odoo.addons.prison_jail_master.vacancy_rule import counted_institution_ids
+
 from ..scope import scoped, scoped_jails
 
 _logger = logging.getLogger(__name__)
@@ -107,7 +109,8 @@ class DashboardApiController(http.Controller):
             sub_jails      = Jail.search([('jail_type', '=', 'sub_jail'),        ('active', '=', True)])
             # The same total as Prisons Info: every institution of every type, closed ones included
             # (they are also counted apart, so the card can say how many of them are closed).
-            live = Jail.search([('active', '=', True)])
+            # Only prisons the Vacancy page counts, so this card and Prisons Info always agree.
+            live = Jail.search([('active', '=', True), ('id', 'in', counted_institution_ids(env.cr))])
             total_institutions = len(live)
             closed_institutions = len(live.filtered('is_closed'))
             prison_categories  = len({j.jail_type for j in live})
